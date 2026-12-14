@@ -2,7 +2,7 @@
 
 | Campo | Valor |
 |---|---|
-| **Status** | Rascunho para revisão |
+| **Status** | Revisado pelo autor da entrega (não pelos participantes da reunião) |
 | **Data** | 2026-12-14 |
 | **Participantes da reunião** | Larissa (Tech Lead), Marcos (PM), Bruno (Eng. Pleno), Diego (Eng. Sênior), Sofia (Segurança) |
 | **Relacionados** | [RFC](RFC.md) · [FDD](FDD.md) · [ADRs](adrs/) · [TRACKER](TRACKER.md) |
@@ -35,7 +35,7 @@ O Order Management System (OMS) passará a **notificar proativamente** os sistem
 | # | Objetivo | Métrica | Meta |
 |---|---|---|---|
 | O1 | Notificar em tempo real | Latência entre commit do status e primeira tentativa de entrega (caminho feliz) | **< 10 s** (`[09:02]`); polling de 2 s garante ≤ ~2 s de atraso de pickup (`[09:10]`) |
-| O2 | Não perder eventos por indisponibilidade temporária | Eventos entregues dentro da janela de retry | Janela de ~15 h com 5 tentativas (lidas como 5 retentativas após o envio inicial, a confirmar) (`[09:17]`) |
+| O2 | Não perder eventos por indisponibilidade temporária | Eventos entregues dentro da janela de retry | Janela de ~15 h com 5 tentativas (lidas como 5 retentativas após o envio inicial) (`[09:17]`) |
 | O3 | Atender os clientes solicitantes | Clientes usando webhooks em vez de polling | 3 de 3 (Atlas, MaxDistribuição, Nova Cargo) — *meta derivada de `[09:00]`* |
 | O4 | Consistência com o pedido | Mudanças de status sem evento (quando há webhook interessado) | **0** (atomicidade — `[09:40]`) |
 | O5 | Cumprir o prazo | Entrega em 3 sprints, com a revisão de segurança (≥ 2 dias úteis) incluída | `[09:46]`–`[09:47]`; Marcos confirma a data com a Atlas |
@@ -68,7 +68,7 @@ Cadastro/edição/remoção/listagem de endpoints de webhook; seleção dos stat
 | RF-04 | Gerar o evento de forma **atômica** com a mudança de status (mesma transação); rollback do status se o evento não puder ser gravado | `[09:40] Bruno`, `[09:06] Diego` |
 | RF-05 | Entregar o evento por HTTPS POST com payload `order.status_changed` (sem itens) e headers `X-Event-Id`, `X-Signature`, `X-Timestamp`, `X-Webhook-Id` | `[09:43] Diego`, `[09:44] Sofia`, `[09:45] Diego` |
 | RF-06 | Assinar cada entrega com HMAC-SHA256, com secret única por endpoint | `[09:20]`–`[09:22] Sofia` |
-| RF-07 | Reenviar automaticamente em falha: 5 tentativas, lidas como 5 retentativas após o primeiro envio (a confirmar), backoff 1 min, 5 min, 30 min, 2 h, 12 h; timeout de 10 s por chamada | `[09:17] Larissa`, `[09:42] Diego` |
+| RF-07 | Reenviar automaticamente em falha: 5 tentativas, lidas como 5 retentativas após o primeiro envio, backoff 1 min, 5 min, 30 min, 2 h, 12 h; timeout de 10 s por chamada | `[09:17] Larissa`, `[09:42] Diego` |
 | RF-08 | Mover eventos esgotados para uma DLQ com payload, motivo e timestamp | `[09:18] Diego` |
 | RF-09 | Permitir replay de evento da DLQ por usuário `ADMIN`, registrando em log quem executou | `[09:18] Diego`, `[09:36] Sofia` |
 | RF-10 | Permitir rotação de secret por endpoint, mantendo a anterior válida por 24 h | `[09:21] Sofia` |
@@ -94,7 +94,7 @@ Cadastro/edição/remoção/listagem de endpoints de webhook; seleção dos stat
 | Decisão | Trade-off | ADR |
 |---|---|---|
 | Outbox no MySQL | Atomicidade sem nova infra vs. carga extra no banco e polling | [ADR-001](adrs/ADR-001-outbox-no-mysql.md) |
-| 5 tentativas (leitura a confirmar, ver RF-07) + DLQ | ~15 h de resiliência vs. entrega possivelmente tardia | [ADR-002](adrs/ADR-002-retry-backoff-e-dlq.md) |
+| 5 tentativas (ver RF-07) + DLQ | ~15 h de resiliência vs. entrega possivelmente tardia | [ADR-002](adrs/ADR-002-retry-backoff-e-dlq.md) |
 | HMAC-SHA256 por endpoint | Contenção de vazamento vs. gestão de rotação | [ADR-003](adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md) |
 | At-least-once | Simplicidade vs. cliente precisa deduplicar | [ADR-004](adrs/ADR-004-entrega-at-least-once-com-x-event-id.md) |
 | Worker separado com polling 2 s | Isolamento e simplicidade vs. latência mínima de 2 s e throughput de um worker | [ADR-005](adrs/ADR-005-worker-em-processo-separado-com-polling.md) |
@@ -120,7 +120,7 @@ Cadastro/edição/remoção/listagem de endpoints de webhook; seleção dos stat
 | 6 | Aumento de latência ou falha em `changeStatus` | Média | Alto | Payload enxuto, índices, testes de rollback |
 | 7 | Eventos do mesmo pedido fora de ordem quando há retentativa | Média | Médio | Documentar a limitação ao cliente; reter eventos posteriores está em aberto |
 | 8 | Restrição de `ADMIN` no replay é contornável: o cadastro de usuário atual é público e aceita `role: ADMIN` | Alta | Alto | Levar à revisão de segurança antes do deploy |
-| 9 | Qualquer usuário autenticado gerencia webhooks de qualquer cliente (usuário não é vinculado a cliente) | Média | Alto | Aceito "por enquanto" (`[09:37] Sofia`); rever com Segurança |
+| 9 | Qualquer usuário autenticado gerencia webhooks de qualquer cliente (usuário não é vinculado a cliente) | Média | Alto | A reunião aceitou qualquer role autenticada no CRUD (`[09:37] Sofia`). A falta de vínculo entre usuário e cliente não foi discutida e entra na revisão de segurança antes do deploy (`[09:46]`) |
 
 ## 11. Critérios de aceitação
 
@@ -139,5 +139,5 @@ Cadastro/edição/remoção/listagem de endpoints de webhook; seleção dos stat
 - **Testes de integração** no padrão existente (vitest + supertest contra MySQL real, `tests/setup.ts`, `tests/helpers/factories.ts`): CRUD de webhooks, filtro, `PATCH /orders/:id/status` gerando outbox, rollback sem evento, replay com RBAC.
 - **Testes do worker (proposta):** servidor HTTP fake para simular 2xx, 5xx e timeout; relógio controlado para validar o backoff; verificação de assinatura HMAC; deduplicação por `X-Event-Id`.
 - **Segurança:** revisão da Sofia (HMAC e geração de secret), testes de URL `http`, de rotação e de redação em logs.
-- **Validação de negócio (proposta):** medir a latência fim a fim (< 10 s) com um dos três clientes antes de liberar para os demais.
+- **Validação de negócio (proposta):** medir a latência fim a fim (< 10 s) antes do deploy.
 - **Não regressão:** `tests/orders.test.ts` continua verde.

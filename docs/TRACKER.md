@@ -1,6 +1,6 @@
 # Tracker de Rastreabilidade
 
-Cada item registrado nos documentos do pacote aponta para a origem na transcrição (`TRANSCRICAO.md`, formato `[hh:mm] Nome`) ou no código existente (caminho real do repositório). Itens marcados **Proposta** nos documentos (detalhamento de implementação sem fala correspondente) estão listados na seção final, com a derivação indicada, e **não** contam como decisão da reunião.
+Cada item registrado nos documentos do pacote aponta para a origem na transcrição (`TRANSCRICAO.md`, formato `[hh:mm] Nome`) ou no código existente (caminho real do repositório). Itens marcados **Proposta** nos documentos (detalhamento de implementação sem fala correspondente) estão listados na seção de propostas, com a derivação indicada, e **não** contam como decisão da reunião.
 
 ## Itens com origem direta
 
@@ -96,6 +96,7 @@ Cada item registrado nos documentos do pacote aponta para a origem na transcriç
 | FDD-FLUXO-05 | docs/FDD.md | Decisão | Retry com backoff 1m/5m/30m/2h/12h | TRANSCRICAO | [09:17] Diego |
 | FDD-FLUXO-06 | docs/FDD.md | Decisão | DLQ e replay por endpoint admin | TRANSCRICAO | [09:18] Diego |
 | FDD-FLUXO-07 | docs/FDD.md | Decisão | Filtro por status na inserção | TRANSCRICAO | [09:34] Diego |
+| FDD-FLUXO-08 | docs/FDD.md | Decisão | Payload gravado como snapshot na inserção | TRANSCRICAO | [09:52] Larissa |
 | FDD-DADOS-01 | docs/FDD.md | Decisão | Tabela webhook_outbox com status e created_at indexados | TRANSCRICAO | [09:08] Diego |
 | FDD-DADOS-02 | docs/FDD.md | Decisão | Tabela webhook_dead_letter | TRANSCRICAO | [09:18] Diego |
 | FDD-DADOS-03 | docs/FDD.md | Restrição | Tabela de config guarda url, secret, customer_id e ativo | TRANSCRICAO | [09:21] Bruno |
@@ -108,10 +109,10 @@ Cada item registrado nos documentos do pacote aponta para a origem na transcriç
 | FDD-CONTRATO-06 | docs/FDD.md | Requisito Funcional | Payload JSON e campos do evento | TRANSCRICAO | [09:43] Diego |
 | FDD-CONTRATO-07 | docs/FDD.md | Requisito Funcional | Headers de saída | TRANSCRICAO | [09:44] Diego |
 | FDD-CONTRATO-08 | docs/FDD.md | Restrição | Formato de erro {error:{code,message,details}} existente | CODIGO | src/middlewares/error.middleware.ts |
-| FDD-CONTRATO-09 | docs/FDD.md | Restrição | Paginação via paginated() | CODIGO | src/shared/http/response.ts |
+| FDD-CONTRATO-09 | docs/FDD.md | Restrição | paginated() já existe no projeto | CODIGO | src/shared/http/response.ts |
 | FDD-ERRO-01 | docs/FDD.md | Decisão | WEBHOOK_NOT_FOUND, WEBHOOK_INVALID_URL, WEBHOOK_SECRET_REQUIRED | TRANSCRICAO | [09:28] Bruno |
 | FDD-ERRO-02 | docs/FDD.md | Decisão | Prefixo WEBHOOK_ para todo o módulo | TRANSCRICAO | [09:29] Larissa |
-| FDD-ERRO-03 | docs/FDD.md | Restrição | WEBHOOK_PAYLOAD_TOO_LARGE decorre do limite de 64 KB | TRANSCRICAO | [09:24] Larissa |
+| FDD-ERRO-03 | docs/FDD.md | Restrição | Limite de 64 KB que motiva o erro de payload (o código é proposta) | TRANSCRICAO | [09:24] Larissa |
 | FDD-RES-01 | docs/FDD.md | Requisito Não Funcional | Timeout de 10 s | TRANSCRICAO | [09:42] Diego |
 | FDD-RES-02 | docs/FDD.md | Decisão | Retry com teto e DLQ em vez de retry infinito | TRANSCRICAO | [09:15] Diego |
 | FDD-OBS-01 | docs/FDD.md | Decisão | Logger Pino existente | TRANSCRICAO | [09:29] Bruno |
@@ -170,10 +171,9 @@ Cada item registrado nos documentos do pacote aponta para a origem na transcriç
 | RFC-OPEN-02 | docs/RFC.md | Questão em aberto | Multi-worker e ordem sob retry | TRANSCRICAO | [09:13] Diego |
 | RFC-OPEN-03 | docs/RFC.md | Questão em aberto | Rotação de secret: detalhes não fechados | TRANSCRICAO | [09:21] Sofia |
 | RFC-OPEN-04 | docs/RFC.md | Questão em aberto | Armazenamento da secret e formato da assinatura | TRANSCRICAO | [09:20] Sofia |
-| RFC-OPEN-05 | docs/RFC.md | Questão em aberto | Nome do arquivo de processamento do worker | TRANSCRICAO | [09:28] Bruno |
-| RFC-OPEN-06 | docs/RFC.md | Questão em aberto | customer_id por body ou path | TRANSCRICAO | [09:32] Larissa |
-| RFC-OPEN-07 | docs/RFC.md | Questão em aberto | Marcos ainda confirma o prazo com a Atlas | TRANSCRICAO | [09:47] Marcos |
-| RFC-OPEN-08 | docs/RFC.md | Questão em aberto | Código de erro para URL http | TRANSCRICAO | [09:23] Sofia |
+| RFC-OPEN-05 | docs/RFC.md | Questão em aberto | customer_id por body ou path | TRANSCRICAO | [09:32] Larissa |
+| RFC-OPEN-06 | docs/RFC.md | Questão em aberto | Marcos ainda confirma o prazo com a Atlas | TRANSCRICAO | [09:47] Marcos |
+| RFC-OPEN-07 | docs/RFC.md | Questão em aberto | Código de erro para URL http | TRANSCRICAO | [09:23] Sofia |
 | RFC-RISK-01 | docs/RFC.md | Risco | Insert na outbox alonga a transação | TRANSCRICAO | [09:04] Bruno |
 | RFC-RISK-02 | docs/RFC.md | Risco | Duplicidade de eventos | TRANSCRICAO | [09:24] Diego |
 | RFC-RISK-03 | docs/RFC.md | Risco | Vazamento de secret | TRANSCRICAO | [09:22] Diego |
@@ -203,11 +203,12 @@ Cada item registrado nos documentos do pacote aponta para a origem na transcriç
 | FDD-RISCO-R8 | docs/FDD.md | Risco | Endpoint lento atrasa os demais | TRANSCRICAO | [09:42] Diego |
 | FDD-RISCO-R9 | docs/FDD.md | Risco | Cadastro público aceita ADMIN | CODIGO | src/modules/auth/auth.routes.ts |
 | FDD-RISCO-R10 | docs/FDD.md | Risco | Usuário sem vínculo com cliente | CODIGO | prisma/schema.prisma |
-| RFC-OPEN-09 | docs/RFC.md | Questão em aberto | Contagem: 5 tentativas com ou sem o envio inicial | TRANSCRICAO | [09:48] Larissa |
+| RFC-OPEN-08 | docs/RFC.md | Questão em aberto | Contagem: 5 tentativas com ou sem o envio inicial | TRANSCRICAO | [09:48] Larissa |
+| RFC-OPEN-09 | docs/RFC.md | Questão em aberto | Efeito do payload acima de 64 KB sobre a mudança de status | TRANSCRICAO | [09:24] Larissa |
 
 ## Itens marcados "Proposta" nos documentos (sem fala correspondente)
 
-Estes itens são detalhamento de implementação, derivados das decisões acima, e devem ser validados na revisão.
+Estes itens são detalhamento de implementação, derivados das decisões acima, e foram aprovados pelo autor na revisão.
 
 | ID | Documento | Tipo | Conteúdo (resumo) | Fonte | Localização |
 |---|---|---|---|---|---|
@@ -223,10 +224,95 @@ Estes itens são detalhamento de implementação, derivados das decisões acima,
 | FDD-PROP-10 | docs/FDD.md | Proposta | Replay preserva event_id, zera attempts e retorna 202/409 | TRANSCRICAO | [09:18] Diego (derivado: replay) |
 | FDD-PROP-11 | docs/FDD.md | Proposta | Não seguir redirects | TRANSCRICAO | [09:23] Sofia (derivado: https obrigatório) |
 | FDD-PROP-12 | docs/FDD.md | Proposta | Uma linha e um event_id por endpoint; PENDING recusado no cadastro | CODIGO | src/modules/orders/order.status.ts (derivado) |
-| FDD-PROP-13 | docs/FDD.md | Proposta | Prefixo whsec_, secret omitida no GET, script start:worker | TRANSCRICAO | [09:31] Marcos (derivado: secret na criação) |
-| PRD-TEST-04 | docs/PRD.md | Proposta | Medir latência com um cliente antes de liberar aos demais | TRANSCRICAO | [09:02] Marcos (derivado: meta de 10 s) |
+| FDD-PROP-13 | docs/FDD.md | Proposta | Secret omitida na listagem (GET) | TRANSCRICAO | [09:31] Marcos (derivado: secret na criação) |
+| PRD-TEST-04 | docs/PRD.md | Proposta | Medir a latência fim a fim antes do deploy | TRANSCRICAO | [09:02] Marcos (derivado: meta de 10 s) |
 | RFC-RISK-07 | docs/RFC.md | Proposta | Risco de SSRF por URL interna (não discutido) | TRANSCRICAO | [09:34] Marcos (derivado: histórico expõe a resposta) |
 | FDD-RISCO-R11 | docs/FDD.md | Proposta | Risco de SSRF por URL interna (não discutido) | TRANSCRICAO | [09:34] Marcos (derivado: histórico expõe a resposta) |
 | PRD-TEST-02 | docs/PRD.md | Proposta | Testes do worker: falhas, backoff, assinatura e dedup | TRANSCRICAO | [09:17] Larissa (derivado: política de retry) |
 | FDD-CA-01 | docs/FDD.md | Proposta | Uma linha na outbox por endpoint interessado | TRANSCRICAO | [09:34] Bruno (derivado: filtro na inserção) |
 | FDD-CA-07 | docs/FDD.md | Proposta | Replay ADMIN mantém o event_id e barra duplicado com 409 | TRANSCRICAO | [09:36] Sofia (derivado: replay por ADMIN com registro) |
+| FDD-PROP-14 | docs/FDD.md | Proposta | Paginação na listagem de webhooks | CODIGO | src/shared/http/response.ts (derivado: paginated()) |
+| FDD-PROP-15 | docs/FDD.md | Proposta | Arquivo de processamento webhook.processor.ts (a criar) | TRANSCRICAO | [09:28] Bruno (derivado: um dos dois nomes citados) |
+| FDD-PROP-16 | docs/FDD.md | Proposta | customer_id no body do cadastro | TRANSCRICAO | [09:32] Larissa (derivado: body ou path) |
+| FDD-PROP-17 | docs/FDD.md | Proposta | customerId por query string na listagem | TRANSCRICAO | [09:33] Bruno (derivado: listar por customer) |
+
+## Itens complementares (cenários, trade-offs, alternativas e consequências)
+
+Linhas com **(derivado: ...)** registram análise feita a partir da fala ou do código citado, sem declaração direta.
+
+| ID | Documento | Tipo | Conteúdo (resumo) | Fonte | Localização |
+|---|---|---|---|---|---|
+| PRD-CEN-01 | docs/PRD.md | Cenário | Integrador cadastra webhook só para os status escolhidos | TRANSCRICAO | [09:33] Marcos |
+| PRD-CEN-02 | docs/PRD.md | Cenário | Cliente é notificado sem fazer polling | TRANSCRICAO | [09:00] Marcos |
+| PRD-CEN-03 | docs/PRD.md | Cenário | Reenvio automático durante manutenção do endpoint | TRANSCRICAO | [09:16] Diego |
+| PRD-CEN-04 | docs/PRD.md | Cenário | Admin reenvia evento esgotado | TRANSCRICAO | [09:18] Diego |
+| PRD-CEN-05 | docs/PRD.md | Cenário | Cliente rotaciona a secret após suspeita de vazamento | TRANSCRICAO | [09:21] Sofia |
+| PRD-CEN-06 | docs/PRD.md | Cenário | Cliente consulta o histórico para investigar falha | TRANSCRICAO | [09:34] Marcos |
+| PRD-TRD-01 | docs/PRD.md | Trade-off | Outbox: atomicidade sem nova infra vs. carga no banco | TRANSCRICAO | [09:07] Diego (derivado: carga) |
+| PRD-TRD-02 | docs/PRD.md | Trade-off | Retentativas e DLQ: resiliência vs. entrega tardia | TRANSCRICAO | [09:17] Diego (derivado: atraso) |
+| PRD-TRD-03 | docs/PRD.md | Trade-off | Secret por endpoint: contenção vs. gestão de rotação | TRANSCRICAO | [09:21] Sofia (derivado: gestão) |
+| PRD-TRD-04 | docs/PRD.md | Trade-off | At-least-once: simplicidade vs. deduplicação no cliente | TRANSCRICAO | [09:25] Diego |
+| PRD-TRD-05 | docs/PRD.md | Trade-off | Worker separado: isolamento vs. latência de polling | TRANSCRICAO | [09:11] Diego e [09:10] Larissa |
+| PRD-TRD-06 | docs/PRD.md | Trade-off | Reuso: consistência vs. acoplamento às convenções | TRANSCRICAO | [09:30] Larissa (derivado: acoplamento) |
+| PRD-TRD-07 | docs/PRD.md | Trade-off | Snapshot e filtro na inserção: fidelidade vs. custo na transação | TRANSCRICAO | [09:52] Larissa e [09:34] Bruno (derivado: custo) |
+| RFC-SOL-01 | docs/RFC.md | Proposta técnica | Outbox no MySQL na transação de changeStatus | TRANSCRICAO | [09:06] Diego |
+| RFC-SOL-02 | docs/RFC.md | Proposta técnica | Worker separado com polling de 2 s | TRANSCRICAO | [09:11] Diego e [09:10] Larissa |
+| RFC-SOL-03 | docs/RFC.md | Proposta técnica | Retry com backoff e DLQ com replay | TRANSCRICAO | [09:18] Diego e [09:17] Larissa |
+| RFC-SOL-04 | docs/RFC.md | Proposta técnica | HMAC-SHA256, rotação com grace e HTTPS | TRANSCRICAO | [09:22] Sofia e [09:23] Sofia |
+| RFC-SOL-05 | docs/RFC.md | Proposta técnica | At-least-once com X-Event-Id | TRANSCRICAO | [09:26] Larissa |
+| RFC-SOL-06 | docs/RFC.md | Proposta técnica | Payload snapshot, filtro na inserção e limite de 64 KB | TRANSCRICAO | [09:52] Larissa, [09:34] Bruno e [09:24] Larissa |
+| RFC-SOL-07 | docs/RFC.md | Proposta técnica | Módulo src/modules/webhooks no padrão existente | TRANSCRICAO | [09:27] Bruno |
+| FDD-SEG-01 | docs/FDD.md | Restrição | X-Timestamp fica fora da assinatura, que cobre só o corpo | TRANSCRICAO | [09:22] Sofia (derivado: assinatura do corpo) |
+| FDD-RES-03 | docs/FDD.md | Restrição | Sem rate limit de saída nesta fase | TRANSCRICAO | [09:39] Larissa |
+| FDD-DEP-03 | docs/FDD.md | Dependência | Sem dependências novas: fetch nativo, node:crypto, uuid e zod | CODIGO | package.json |
+| FDD-DEP-04 | docs/FDD.md | Restrição | APIs atuais mantêm request e response | CODIGO | src/modules/orders/order.service.ts (derivado) |
+| ADR-001-c | docs/adrs/ADR-001-outbox-no-mysql.md | Alternativa | Envio síncrono na transação descartado | TRANSCRICAO | [09:04] Bruno |
+| ADR-001-d | docs/adrs/ADR-001-outbox-no-mysql.md | Alternativa | Redis Streams descartado | TRANSCRICAO | [09:07] Diego |
+| ADR-001-e | docs/adrs/ADR-001-outbox-no-mysql.md | Alternativa | Trigger de banco descartado | TRANSCRICAO | [09:09] Diego |
+| ADR-001-f | docs/adrs/ADR-001-outbox-no-mysql.md | Trade-off | Reaproveita MySQL, Prisma e a transação existente | CODIGO | src/modules/orders/order.service.ts |
+| ADR-001-g | docs/adrs/ADR-001-outbox-no-mysql.md | Trade-off | Latência mínima do polling | TRANSCRICAO | [09:10] Larissa |
+| ADR-001-h | docs/adrs/ADR-001-outbox-no-mysql.md | Trade-off | Tabela cresce; arquivamento fora de escopo | TRANSCRICAO | [09:08] Diego |
+| ADR-001-i | docs/adrs/ADR-001-outbox-no-mysql.md | Trade-off | MySQL passa a atuar como broker, com mais carga | TRANSCRICAO | [09:07] Diego (derivado: carga) |
+| ADR-002-f | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Decisão | Timeout de 10 s conta como falha | TRANSCRICAO | [09:42] Diego |
+| ADR-002-g | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Alternativa | Retry indefinido descartado | TRANSCRICAO | [09:15] Diego |
+| ADR-002-h | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Alternativa | Status failed na própria outbox preterido | TRANSCRICAO | [09:18] Diego |
+| ADR-002-i | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Trade-off | Janela de ~15 h cobre indisponibilidades longas | TRANSCRICAO | [09:17] Diego |
+| ADR-002-j | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Trade-off | Outbox enxuta e DLQ auditável | TRANSCRICAO | [09:18] Diego |
+| ADR-002-k | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Trade-off | Eventos podem chegar com horas de atraso | TRANSCRICAO | [09:17] Diego (derivado: atraso) |
+| ADR-002-l | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Trade-off | Mais uma tabela e um endpoint admin a proteger | TRANSCRICAO | [09:36] Sofia (derivado: proteção) |
+| ADR-002-m | docs/adrs/ADR-002-retry-backoff-e-dlq.md | Trade-off | Sem aviso ao cliente quando o evento vai para a DLQ | TRANSCRICAO | [09:37] Larissa |
+| ADR-003-e | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Decisão | X-Timestamp enviado para detecção de replay | TRANSCRICAO | [09:44] Diego |
+| ADR-003-f | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Alternativa | Apenas HTTPS, sem assinatura, não atende à verificação de origem | TRANSCRICAO | [09:19] Sofia (derivado) |
+| ADR-003-g | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Trade-off | Vazamento contido e rotação sem indisponibilidade | TRANSCRICAO | [09:21] Sofia |
+| ADR-003-h | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Trade-off | HMAC-SHA256 é padrão de mercado | TRANSCRICAO | [09:20] Sofia |
+| ADR-003-i | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Trade-off | Duas secrets válidas durante a rotação | TRANSCRICAO | [09:21] Sofia |
+| ADR-003-j | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Restrição | Armazenamento da secret e formato da assinatura não definidos | TRANSCRICAO | [09:20] Sofia (derivado: lacuna) |
+| ADR-003-k | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Trade-off | X-Timestamp fora da assinatura não garante proteção | TRANSCRICAO | [09:22] Sofia (derivado: assinatura do corpo) |
+| ADR-003-l | docs/adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md | Restrição | Revisão de segurança de 2 dias úteis | TRANSCRICAO | [09:46] Sofia |
+| ADR-004-d | docs/adrs/ADR-004-entrega-at-least-once-com-x-event-id.md | Decisão | Deduplicação destacada no portal de desenvolvedor | TRANSCRICAO | [09:26] Marcos |
+| ADR-004-e | docs/adrs/ADR-004-entrega-at-least-once-com-x-event-id.md | Alternativa | Exactly-once descartado | TRANSCRICAO | [09:25] Diego |
+| ADR-004-f | docs/adrs/ADR-004-entrega-at-least-once-com-x-event-id.md | Alternativa | At-most-once perderia eventos | TRANSCRICAO | [09:24] Diego (derivado: at-least-once) |
+| ADR-004-g | docs/adrs/ADR-004-entrega-at-least-once-com-x-event-id.md | Trade-off | Simples e alinhado à prática de mercado | TRANSCRICAO | [09:25] Diego |
+| ADR-004-h | docs/adrs/ADR-004-entrega-at-least-once-com-x-event-id.md | Trade-off | Falhas transitórias não perdem eventos | TRANSCRICAO | [09:15] Diego (derivado: retentativa) |
+| ADR-004-i | docs/adrs/ADR-004-entrega-at-least-once-com-x-event-id.md | Trade-off | Retentativa quebra a ordem por pedido | TRANSCRICAO | [09:12] Diego (derivado: retentativa) |
+| ADR-005-e | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Decisão | Um único worker; escalar fica para o futuro | TRANSCRICAO | [09:13] Diego |
+| ADR-005-f | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Alternativa | Fila externa descartada | TRANSCRICAO | [09:07] Diego |
+| ADR-005-g | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Trade-off | Polling de 2 s atende a meta de 10 s | TRANSCRICAO | [09:09] Diego |
+| ADR-005-h | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Trade-off | Isolamento entre API e worker | TRANSCRICAO | [09:11] Diego |
+| ADR-005-i | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Trade-off | Consultas ao banco mesmo sem eventos | TRANSCRICAO | [09:09] Diego (derivado: polling) |
+| ADR-005-j | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Trade-off | Worker único limita a vazão | TRANSCRICAO | [09:13] Diego (derivado: vazão) |
+| ADR-005-k | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Restrição | Claim de linhas em processando não detalhado | TRANSCRICAO | [09:08] Diego (derivado: status) |
+| ADR-005-l | docs/adrs/ADR-005-worker-em-processo-separado-com-polling.md | Trade-off | Segundo processo para operar e monitorar | TRANSCRICAO | [09:11] Larissa (derivado: operação) |
+| ADR-006-j | docs/adrs/ADR-006-reuso-dos-padroes-existentes-do-projeto.md | Decisão | Novos models seguem as convenções do schema | CODIGO | prisma/schema.prisma |
+| ADR-006-k | docs/adrs/ADR-006-reuso-dos-padroes-existentes-do-projeto.md | Alternativa | Infraestrutura própria para o módulo rejeitada | TRANSCRICAO | [09:30] Larissa (derivado: reuso máximo) |
+| ADR-006-l | docs/adrs/ADR-006-reuso-dos-padroes-existentes-do-projeto.md | Trade-off | Menos código novo e comportamento consistente | TRANSCRICAO | [09:29] Bruno |
+| ADR-006-m | docs/adrs/ADR-006-reuso-dos-padroes-existentes-do-projeto.md | Trade-off | Revisão mais simples por padrão conhecido | TRANSCRICAO | [09:27] Bruno (derivado: padrão claro) |
+| ADR-006-n | docs/adrs/ADR-006-reuso-dos-padroes-existentes-do-projeto.md | Trade-off | Códigos de erro como strings, sem enum central | CODIGO | src/shared/errors/http-errors.ts |
+| ADR-006-o | docs/adrs/ADR-006-reuso-dos-padroes-existentes-do-projeto.md | Trade-off | Acoplamento entre orders e webhooks | TRANSCRICAO | [09:41] Bruno |
+| ADR-007-d | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Decisão | Formato do payload, sem itens | TRANSCRICAO | [09:43] Diego |
+| ADR-007-e | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Decisão | Headers da requisição de saída | TRANSCRICAO | [09:44] Diego e [09:44] Sofia |
+| ADR-007-f | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Trade-off | Evento imutável e fiel ao momento da mudança | TRANSCRICAO | [09:52] Larissa |
+| ADR-007-g | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Trade-off | Outbox menor e menos trabalho do worker | TRANSCRICAO | [09:34] Bruno |
+| ADR-007-h | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Trade-off | Montar o payload alonga a transação | TRANSCRICAO | [09:52] Larissa (derivado: custo) |
+| ADR-007-i | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Trade-off | Mudar o filtro não afeta eventos já gravados | TRANSCRICAO | [09:34] Bruno (derivado: filtro na inserção) |
+| ADR-007-j | docs/adrs/ADR-007-payload-snapshot-e-filtro-de-eventos-na-insercao.md | Trade-off | Snapshot pode ficar defasado em relação ao pedido | TRANSCRICAO | [09:52] Larissa |

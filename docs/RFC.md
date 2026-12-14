@@ -3,14 +3,14 @@
 | Campo | Valor |
 |---|---|
 | **Autor** | Larissa (Tech Lead) — consolidado a partir da reunião técnica |
-| **Status** | Em revisão |
+| **Status** | Revisado pelo autor da entrega (não pelos participantes da reunião) |
 | **Data** | 2026-12-14 |
 | **Revisores** | Larissa (Tech Lead), Marcos (PM), Bruno (Eng. Pleno, Pedidos), Diego (Eng. Sênior, Plataforma), Sofia (Segurança) |
 | **Documentos relacionados** | [PRD](PRD.md) · [FDD](FDD.md) · [ADRs](adrs/) · [TRACKER](TRACKER.md) |
 
 ## 1. Resumo executivo (TL;DR)
 
-Propomos notificar clientes B2B sobre mudanças de status de pedido via **webhooks outbound**. A mudança de status grava, **na mesma transação MySQL**, um evento numa tabela *outbox*; um **worker em processo separado** faz polling a cada 2 s e entrega o evento por HTTPS, **assinado com HMAC-SHA256** (secret por endpoint), com **at-least-once**, **5 tentativas com backoff exponencial** (lidas como 5 retentativas após o envio inicial, a confirmar) e **DLQ** com replay administrativo. Não introduz nova infraestrutura e reaproveita os padrões do projeto. Meta: entrega em menos de 10 s no caminho feliz.
+Propomos notificar clientes B2B sobre mudanças de status de pedido via **webhooks outbound**. A mudança de status grava, **na mesma transação MySQL**, um evento numa tabela *outbox*; um **worker em processo separado** faz polling a cada 2 s e entrega o evento por HTTPS, **assinado com HMAC-SHA256** (secret por endpoint), com **at-least-once**, **5 tentativas com backoff exponencial** (lidas como 5 retentativas após o envio inicial) e **DLQ** com replay administrativo. Não introduz nova infraestrutura e reaproveita os padrões do projeto. Meta: entrega em menos de 10 s no caminho feliz.
 
 ## 2. Contexto e problema
 
@@ -55,11 +55,11 @@ Superfície de API: CRUD de endpoints de webhook, histórico de entregas, rotaç
 2. **Escala para múltiplos workers e ordem sob retry** — particionar por `order_id` ou usar lock pessimista (`[09:13] Diego`). Mesmo com um worker, um evento reagendado pode ser ultrapassado por outro do mesmo pedido; reter os posteriores não foi discutido.
 3. **Rotação de secret** — path do endpoint e como o envio se comporta com as duas secrets durante o grace (`[09:21] Sofia`; detalhes não fechados). O FDD propõe duas assinaturas no header.
 4. **Armazenamento e assinatura** — secret em texto ou cifrada, formato de `X-Signature` e o fato de `X-Timestamp` ficar fora da assinatura não foram discutidos.
-5. **Nome do arquivo do worker** — `webhook.worker.ts` ou `webhook.processor.ts` (`[09:28] Bruno`).
-6. **Origem do `customer_id` no cadastro** — body ou path; a premissa "vem do JWT" foi corrigida (`[09:32] Larissa`).
-7. **Confirmação do prazo** — estimativa de 3 sprints com a revisão de segurança incluída (`[09:46]`–`[09:47]`); Marcos ainda vai confirmar com a Atlas, que quer o fim de novembro (`[09:45]`).
-8. **Código de erro para URL `http`** — a recusa no schema Zod (`[09:23] Sofia`) sai como `VALIDATION_ERROR`; usar `WEBHOOK_INVALID_URL` (`[09:28] Bruno`) exige validar no service.
-9. **Contagem das tentativas** — "total 5 tentativas" (`[09:48] Larissa`) inclui ou não o envio inicial? O FDD propõe envio inicial + 5 retentativas, porque são 5 intervalos (`[09:17] Diego`).
+5. **Origem do `customer_id` no cadastro** — body ou path; a premissa "vem do JWT" foi corrigida (`[09:32] Larissa`). O FDD propõe o body no cadastro e a query string na listagem, já que um GET não leva body.
+6. **Confirmação do prazo** — estimativa de 3 sprints com a revisão de segurança incluída (`[09:46]`–`[09:47]`); Marcos ainda vai confirmar com a Atlas, que quer o fim de novembro (`[09:45]`).
+7. **Código de erro para URL `http`** — a recusa no schema Zod (`[09:23] Sofia`) sai como `VALIDATION_ERROR`; usar `WEBHOOK_INVALID_URL` (`[09:28] Bruno`) exige validar no service.
+8. **Contagem das tentativas** — "total 5 tentativas" (`[09:48] Larissa`) inclui ou não o envio inicial? O FDD propõe envio inicial + 5 retentativas, porque são 5 intervalos (`[09:17] Diego`).
+9. **Payload acima de 64 KB** — a reunião decidiu que é erro (`[09:24] Larissa`), mas não o que acontece com a mudança de status. O FDD propõe que ela falhe junto (422); a alternativa é mudar o status e registrar o evento na DLQ.
 
 ## 6. Impacto e riscos
 

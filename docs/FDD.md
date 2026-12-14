@@ -2,11 +2,11 @@
 
 | Campo | Valor |
 |---|---|
-| **Status** | Rascunho para revisão |
+| **Status** | Revisado pelo autor da entrega (não pelos participantes da reunião) |
 | **Data** | 2026-12-14 |
 | **Relacionados** | [PRD](PRD.md) · [RFC](RFC.md) · [ADRs](adrs/) · [TRACKER](TRACKER.md) |
 
-> **Convenção de origem.** Itens com citação `[09:xx] Nome` foram decididos/ditos na reunião. Itens marcados **(proposta FDD)** são detalhamento de implementação derivado das decisões, sem fala explícita correspondente; precisam de confirmação na revisão. Arquivos marcados **(a criar)** não existem hoje.
+> **Convenção de origem.** Itens com citação `[09:xx] Nome` foram decididos/ditos na reunião. Itens marcados **(proposta FDD)** são detalhamento de implementação derivado das decisões, sem fala explícita correspondente; foram revisados e aprovados pelo autor, não pelos participantes. Arquivos marcados **(a criar)** não existem hoje.
 
 ## 1. Contexto e motivação técnica
 
@@ -85,7 +85,7 @@ sequenceDiagram
     participant C as Endpoint do cliente
     loop a cada 2 segundos
         W->>DB: seleciona eventos vencidos, mais antigos, em batch
-        W->>DB: marca como processando
+        W->>DB: marca cada linha como processando imediatamente antes do envio
         W->>C: POST url com headers e corpo assinado, timeout 10s
         W->>DB: grava delivery
         alt resposta 2xx
@@ -98,18 +98,18 @@ sequenceDiagram
     end
 ```
 
-- Entry-point `src/worker.ts` **(a criar)**, ao lado de `src/server.ts`; script `npm run worker` (`[09:11] Larissa`). Instancia **PrismaClient próprio** com a mesma `DATABASE_URL` (`[09:29]`–`[09:30]`).
+- Entry-point `src/worker.ts` **(a criar)**, ao lado de `src/server.ts`; script `npm run worker` (`[09:11] Larissa`). Instancia **PrismaClient próprio** com a mesma `DATABASE_URL` (`[09:29]`–`[09:30]`). A lógica de processamento fica em `src/modules/webhooks/webhook.processor.ts` **(a criar)** **(proposta FDD)**; a reunião citou esse nome e `webhook.worker.ts` (`[09:28] Bruno`).
 - Intervalo de polling: 2 s (`[09:09]`–`[09:10]`). Batch pequeno (`[09:08] Diego`); tamanho exato **(proposta FDD: configurável por env)**.
 - **Máquina de estados da outbox (proposta FDD):** `pendente` → `processando` → `entregue`; em falha, `processando` → `falhou` (aguardando retentativa) → `processando`; esgotadas as retentativas, a linha sai para a DLQ. O worker seleciona `pendente` e `falhou` com `next_attempt_at <= agora`.
 - **Ordem:** os eventos saem por `created_at`. A ordem por `order_id` vale apenas com um worker (`[09:12]`–`[09:13]`) **e enquanto não houver retentativa**: se o evento `PAID` falha e é reagendado, o `PROCESSING` do mesmo pedido pode chegar antes. Reter os eventos posteriores do pedido é questão em aberto ([RFC](RFC.md)).
-- **Concorrência (proposta FDD):** dentro do batch, envios de pedidos diferentes em paralelo (limite configurável) e do mesmo pedido em série, para que um endpoint lento não atrase todos os demais (risco R8). O polling não espera o batch anterior terminar; pedidos com envio em andamento ficam fora da seleção seguinte.
-- *Claim* de linhas: a reunião prevê o status `processando` mas não o mecanismo; **(proposta FDD)** `UPDATE` condicional, gravando `processing_started_at`; no boot e periodicamente, linhas `processando` há mais tempo que o limite voltam a `pendente`. Com worker único não há concorrência; `FOR UPDATE SKIP LOCKED` fica como evolução.
+- **Concorrência (proposta FDD):** dentro do batch, envios em paralelo (limite configurável), exceto os do mesmo par (pedido, endpoint), que saem em série, para que um endpoint lento não atrase os demais, nem os outros endpoints do mesmo pedido (risco R8). O polling não espera o batch anterior terminar; pares (pedido, endpoint) com evento enviando ou aguardando a vez no worker ficam fora da seleção seguinte.
+- *Claim* de linhas: a reunião prevê o status `processando` mas não o mecanismo; **(proposta FDD)** `UPDATE` condicional, gravando `processing_started_at`, feito linha a linha imediatamente antes de cada envio (e não no batch inteiro), para que um evento aguardando a vez não seja tratado como órfão; o limite deve superar o timeout de 10 s com folga; no boot e periodicamente, linhas `processando` há mais tempo que o limite voltam a `pendente`. Com worker único não há concorrência; `FOR UPDATE SKIP LOCKED` fica como evolução.
 - Sucesso é resposta HTTP 2xx **(proposta FDD)**; timeout de 10 s conta como falha (`[09:42] Diego`). Redirects **não são seguidos** (`redirect: 'manual'`) e 3xx conta como falha **(proposta FDD)**, para que uma URL `https` não desvie o envio para `http`.
 - Shutdown gracioso espelhando `src/server.ts` (SIGINT/SIGTERM + `prisma.$disconnect`).
 
 ### 5.3 Retry
 
-A decisão é "5 tentativas, backoff 1m/5m/30m/2h/12h" (`[09:17] Larissa`). Este FDD a lê como **envio inicial + 5 retentativas (até 6 envios)** **(proposta FDD)**, porque são 5 intervalos e Diego mede "quase 15 horas entre primeira falha e última tentativa" (`[09:17] Diego`). Confirmar na revisão.
+A decisão é "5 tentativas, backoff 1m/5m/30m/2h/12h" (`[09:17] Larissa`). Este FDD a lê como **envio inicial + 5 retentativas (até 6 envios)** **(proposta FDD)**, porque são 5 intervalos e Diego mede "quase 15 horas entre primeira falha e última tentativa" (`[09:17] Diego`).
 
 `attempts` conta os envios feitos. Após a falha do envio *n* (1 a 5): `status=falhou`, `next_attempt_at = agora + backoff[n]`, com `backoff = [1 min, 5 min, 30 min, 2 h, 12 h]`. A falha do 6º envio (`attempts = 6`) manda o evento para a DLQ. A soma dos intervalos é 14h36.
 
@@ -128,7 +128,7 @@ O CRUD aceita qualquer role autenticada (`[09:36]`–`[09:37]`). Em todos os end
 
 ### 6.1 `POST /webhooks` — cadastrar endpoint
 
-`customer_id` vai no body (a premissa "JWT" foi corrigida em `[09:32] Larissa`; body vs path segue em aberto).
+`customer_id` vai no body **(proposta FDD)** (a premissa "JWT" foi corrigida em `[09:32] Larissa`; body vs path segue em aberto).
 
 Request:
 ```http
@@ -149,10 +149,10 @@ Response `201`:
   "url": "https://hooks.cliente.example/oms",
   "events": ["SHIPPED", "DELIVERED"],
   "active": true,
-  "secret": "whsec_exemplo_exibido_somente_na_criacao"
+  "secret": "exemplo-de-secret-exibida-somente-na-criacao"
 }
 ```
-A plataforma gera a secret e a devolve na criação (`[09:31] Marcos`); o prefixo `whsec_` é **proposta FDD**.
+A plataforma gera a secret e a devolve na criação (`[09:31] Marcos`).
 
 Status: `201`; `400 VALIDATION_ERROR` (inclui URL `http`, recusada no schema Zod — `[09:23] Sofia`); `404 NOT_FOUND` (customer inexistente); `401`.
 
@@ -176,7 +176,7 @@ Response `200` (formato de `paginated()` em `src/shared/http/response.ts`):
   "pagination": { "page": 1, "pageSize": 20, "total": 1, "totalPages": 1 }
 }
 ```
-A `secret` não é retornada **(proposta FDD)**. Status: `200`, `400 VALIDATION_ERROR`, `401`.
+A `secret` não é retornada **(proposta FDD)**. O `customerId` por query string é **proposta FDD** (um GET não leva body). A paginação (`page`, `pageSize`) também é **proposta FDD**, no padrão existente de `paginated()`. Status: `200`, `400 VALIDATION_ERROR`, `401`.
 
 ### 6.3 `PATCH /webhooks/:id` — editar
 
@@ -240,13 +240,13 @@ POST /api/v1/webhooks/0a9d4e52-1111-4222-8333-444455556666/rotate-secret
 Response `200`:
 ```json
 {
-  "secret": "whsec_nova_exibida_uma_vez",
+  "secret": "exemplo-de-nova-secret-exibida-uma-vez",
   "previousSecretValidUntil": "2026-12-15T12:00:00.000Z"
 }
 ```
 Status: `200`, `401`, `404 WEBHOOK_NOT_FOUND`.
 
-A secret anterior segue válida por 24 h em paralelo à nova (`[09:21] Sofia`). Como quem assina é o OMS, **(proposta FDD)** durante o grace cada entrega leva **duas assinaturas** em `X-Signature`, a da secret nova e a da anterior, e o cliente aceita se qualquer uma conferir. Uma segunda rotação dentro das 24 h descarta a secret mais antiga e mantém apenas a que acabou de ser substituída. Validar com Sofia.
+A secret anterior segue válida por 24 h em paralelo à nova (`[09:21] Sofia`). Como quem assina é o OMS, **(proposta FDD)** durante o grace cada entrega leva **duas assinaturas** em `X-Signature`, a da secret nova e a da anterior, e o cliente aceita se qualquer uma conferir. Uma segunda rotação dentro das 24 h descarta a secret mais antiga e mantém apenas a que acabou de ser substituída.
 
 ### 6.7 `POST /admin/webhooks/dead-letter/:id/replay` — reprocessar DLQ
 
@@ -288,7 +288,7 @@ Sem lista de itens (o cliente consulta `GET /orders/:id` — `[09:43] Diego`). H
 
 - O formato do `X-Signature` **não foi definido** na reunião; `sha256=<hex>`, separado por vírgula durante o grace, é **proposta FDD**.
 - A assinatura cobre **o corpo** (`[09:22] Sofia`). O corpo deve ser serializado uma única vez por envio, e os bytes assinados são os bytes enviados.
-- `X-Timestamp` (momento do envio, `[09:44] Diego`) **não é assinado**, então sozinho não protege contra replay. Levar a Sofia.
+- `X-Timestamp` (momento do envio, `[09:44] Diego`) **não é assinado**, então sozinho não protege contra replay. O ponto entra na revisão de segurança prevista antes do deploy (`[09:46]`).
 
 ## 7. Matriz de erros
 
@@ -345,7 +345,7 @@ A reunião só decidiu o uso do logger Pino existente (`[09:29] Bruno`); métric
 | `src/config/env.ts` | Novas variáveis (intervalo de polling, tamanho de batch, concorrência, timeout) validadas no `envSchema`; atualizar `.env.example`. |
 | `src/shared/logger/index.ts` | Reuso do singleton `logger`; ampliar `redact` para secrets. |
 | `prisma/schema.prisma` | Novos models seguindo as convenções; única relação nova é `webhook_endpoints` → `Customer` (§4). |
-| `package.json` | Novo script `worker` (ex.: `tsx --env-file=.env src/worker.ts`); um `start:worker` para produção é **proposta FDD**. |
+| `package.json` | Novo script `worker` (ex.: `tsx --env-file=.env src/worker.ts`). |
 | `tests/setup.ts` e `tests/helpers/factories.ts` | Incluir as novas tabelas na limpeza e factories de endpoint de webhook. |
 
 ## 11. Dependências e compatibilidade
@@ -375,12 +375,12 @@ A reunião só decidiu o uso do logger Pino existente (`[09:29] Bruno`); métric
 |---|---|---|---|---|
 | R1 | Transação de `changeStatus` mais longa | Média | Médio | Payload enxuto, índices, medir antes do rollout |
 | R2 | Worker único trava e acumula eventos | Média | Alto | Alarme por idade do pendente mais antigo; restart; `processando` órfão recuperável |
-| R3 | Payload > 64 KB falhando dentro da transação e bloqueando uma mudança de status válida | Baixa | Alto | Payload sem itens (`[09:43]`) torna improvável; **decisão em aberto**: falhar a transação vs. registrar na DLQ sem bloquear |
-| R4 | Vazamento de secret em log/banco | Baixa | Alto | Redact, nunca logar; armazenamento (claro vs cifrado) a decidir com Sofia; revisão de segurança ≥ 2 dias úteis (`[09:46]`) |
+| R3 | Payload > 64 KB falhando dentro da transação e bloqueando uma mudança de status válida | Baixa | Alto | Payload sem itens (`[09:43]`) torna improvável; **decisão em aberto** ([RFC](RFC.md)): falhar a transação vs. registrar na DLQ sem bloquear |
+| R4 | Vazamento de secret em log/banco | Baixa | Alto | Redact, nunca logar; armazenamento (claro vs cifrado) não definido na reunião, ver [RFC](RFC.md); revisão de segurança ≥ 2 dias úteis (`[09:46]`) |
 | R5 | Cliente não deduplica e processa duas vezes | Alta | Baixo | Documentação no portal (`[09:26]`) |
 | R6 | Estoque: `changeStatus` faz read-then-write sem lock (existente) | Existente | Médio | Fora do escopo; não agravar com a outbox |
 | R7 | Prazo: ameaça da Atlas até o "fim do trimestre" (`[09:00]`), pedido para o fim de novembro (`[09:45]`) | Média | Alto | Estimativa de 3 sprints; Marcos confirma o prazo com a Atlas (`[09:47]`) |
-| R8 | Endpoint lento atrasa as entregas dos demais | Média | Médio | Concorrência por pedido dentro do worker (§5.2) e timeout de 10 s |
+| R8 | Endpoint lento atrasa as entregas dos demais | Média | Médio | Concorrência por par (pedido, endpoint) dentro do worker (§5.2) e timeout de 10 s |
 | R9 | `POST /api/v1/auth/register` é público e aceita `role: ADMIN` (código existente), o que esvazia a restrição do replay (`[09:36] Sofia`) | Alta | Alto | Fora do escopo desta feature; levar à revisão de segurança antes do deploy |
-| R10 | `User` não tem vínculo com `Customer`: qualquer usuário autenticado gerencia webhooks de qualquer cliente (CRUD aberto, `[09:37] Sofia`) | Média | Alto | Aceito "por enquanto" na reunião; rever com Sofia |
-| R11 | SSRF: URL apontando para serviço interno, com a resposta visível no histórico de entregas | Baixa | Alto | Não discutido na reunião; levar a Sofia (sem requisito definido) |
+| R10 | `User` não tem vínculo com `Customer`: qualquer usuário autenticado gerencia webhooks de qualquer cliente (CRUD aberto, `[09:37] Sofia`) | Média | Alto | A reunião aceitou qualquer role autenticada no CRUD (`[09:37] Sofia`). A falta de vínculo entre usuário e cliente não foi discutida e entra na revisão de segurança antes do deploy (`[09:46]`) |
+| R11 | SSRF: URL apontando para serviço interno, com a resposta visível no histórico de entregas | Baixa | Alto | Não discutido na reunião (sem requisito definido); entra na revisão de segurança antes do deploy |

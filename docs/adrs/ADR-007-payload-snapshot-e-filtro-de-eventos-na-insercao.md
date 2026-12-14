@@ -13,7 +13,7 @@ O worker (ADR-005) pode enviar o evento segundos ou horas depois da mudança de 
 - O payload é **renderizado e gravado já pronto (snapshot) no momento da inserção na outbox**, refletindo o estado do pedido na mudança (`[09:52] Larissa`, `[09:52] Diego`).
 - O **filtro por status é aplicado na inserção**: se nenhum webhook do customer quer o status, nada é gravado na outbox (`[09:34] Bruno`, `[09:34] Diego`).
 - Formato do payload: `event_id`, `event_type` (`order.status_changed`), `timestamp` ISO 8601, `order_id`, `order_number`, `from_status`, `to_status`, `customer_id` e campos básicos do pedido (ex.: `total_cents`); **sem itens** — o cliente consulta `GET /orders/:id` se precisar (`[09:43] Diego`).
-- **Limite de 64 KB**: acima disso há erro, sem truncar (`[09:23] Sofia`, `[09:24] Larissa`).
+- **Limite de 64 KB**: acima disso há erro, sem truncar (`[09:23] Sofia`, `[09:24] Larissa`). O efeito desse erro sobre a mudança de status está em aberto no [RFC](../RFC.md).
 - Headers: `Content-Type: application/json`, `X-Event-Id`, `X-Signature`, `X-Timestamp`, `X-Webhook-Id` (`[09:44] Sofia`, `[09:45] Diego`).
 
 ## Alternativas Consideradas

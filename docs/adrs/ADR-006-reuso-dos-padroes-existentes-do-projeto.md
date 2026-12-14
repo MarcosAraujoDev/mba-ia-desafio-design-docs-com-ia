@@ -23,7 +23,7 @@ O OMS já possui convenções consolidadas: módulos por domínio em `src/module
 
 ## Alternativas Consideradas
 
-1. **Criar infraestrutura própria** (logger, hierarquia de erros, bootstrap) para o módulo — rejeitada: duplicação e inconsistência com o resto da API.
+1. **Criar infraestrutura própria** (logger, hierarquia de erros, bootstrap) para o módulo — não discutida formalmente; rejeitada pela decisão de reuso máximo: duplicação e inconsistência com o resto da API.
 2. **Injetar o `OrderRepository`/repository de webhooks em `changeStatus`** — preterida em favor de função pura que recebe `tx` (`[09:41] Diego`).
 
 ## Consequências

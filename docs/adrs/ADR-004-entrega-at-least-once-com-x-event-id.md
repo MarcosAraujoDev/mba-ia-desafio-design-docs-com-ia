@@ -28,7 +28,7 @@ Com retry (ADR-002) e processo separado (ADR-005), uma entrega pode ser feita ma
 
 **Negativas / trade-offs**
 - Responsabilidade de idempotência passa ao cliente (`[09:25] Sofia` levantou esse ponto).
-- Entregas tardias (após retries longos) podem chegar fora de ordem em relação a eventos posteriores do mesmo pedido.
+- A ordem por `order_id` só vale enquanto não há retentativa: um evento reagendado pode chegar depois de eventos posteriores do mesmo pedido. Reter os posteriores não foi discutido e está em aberto no [RFC](../RFC.md).
 
 ## Referências
 - Transcrição: `[09:12] Diego`, `[09:13] Larissa`, `[09:24] Diego`, `[09:25] Diego`, `[09:25] Sofia`, `[09:26] Marcos`

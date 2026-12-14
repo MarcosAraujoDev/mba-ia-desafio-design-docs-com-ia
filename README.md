@@ -12,7 +12,8 @@ O trabalho consistiu menos em "escrever" e mais em **filtrar e ancorar**: separa
 
 | Ferramenta | Papel |
 |---|---|
-| **Claude Code** (modelo Claude) | Orquestração geral, leitura do repositório, redação dos documentos e verificações finais |
+| **Claude Code** (modelo Claude) | Orquestração geral, leitura do repositório, redação dos documentos, correções e verificações finais |
+| **Subagente `critique-agent`** (somente leitura) | Revisão adversarial independente do pacote contra os critérios de aceite, a transcrição e o código; só lista correções |
 | **Subagentes Explore do Claude Code** | Dois agentes de leitura em paralelo e somente leitura: um extraiu da transcrição decisões, requisitos, descartes e questões em aberto; outro mapeou o código (módulo `orders`, schema Prisma, erros, middlewares, testes) com citação de `arquivo:linha` |
 | **Modo plano do Claude Code** | Plano aprovado antes de qualquer escrita, com lista de armadilhas a evitar |
 | **Shell (grep/awk/sed)** | Verificações mecânicas: existência dos caminhos citados, seções dos ADRs, cálculo das proporções do Tracker, conferência dos timestamps |
@@ -58,19 +59,37 @@ sem fala correspondente. Liste também caminhos de arquivo citados que não exis
 
 ## Iterações e ajustes
 
-O processo teve **uma passada de geração e uma de verificação/correção** — menos do que as 3 a 5 ciclos sugeridas no enunciado, e registro isso para não inflar o histórico. Os ajustes concretos foram:
+Foram três ciclos principais: **geração**, **autoverificação** e **revisão independente seguida de correção**. Na geração e na autoverificação, os ajustes foram:
 
 1. **`customer_id` no cadastro.** A primeira leitura da fala de Marcos (`[09:31]`: "customer_id implícito do JWT") levaria a documentar que o id vem do token. A correção de Larissa em `[09:32]` (body ou path, não JWT) prevalece; o FDD registra a correção e deixa "body vs path" como questão em aberto.
-2. **Convenção de nome dos ADRs.** `docs/adrs/README.md` do boilerplate sugere `0001-titulo.md`, mas o enunciado exige `ADR-NNN-titulo-em-kebab-case.md`; seguiu-se o enunciado.
+2. **Convenção de nome dos ADRs.** `docs/adrs/README.md` do boilerplate sugeria `0001-titulo.md`, mas o enunciado exige `ADR-NNN-titulo-em-kebab-case.md`; seguiu-se o enunciado.
 3. **Backoff "quase 15 horas".** A soma literal de 1m+5m+30m+2h+12h é **14h36**, e Diego também falou em "janela de 12 ou 24 horas" para 5 tentativas. Os documentos usam os intervalos exatos e a expressão "~15 h", sem criar outro número; o FDD ainda sinaliza a ambiguidade entre "5 tentativas totais" e "1 envio + 5 retries".
 4. **Detalhes não ditos que a IA tenderia a afirmar.** Tabelas `webhook_endpoints`/`webhook_deliveries`, mecanismo de *claim* de linhas, path `rotate-secret`, códigos `WEBHOOK_*` além dos três citados e a escolha de 2xx como sucesso não foram falados; ficaram rotulados como proposta, e o Tracker os separa dos itens com origem direta.
 5. **Uso de `requireRole`.** A reunião fala em "reaproveitar o `requireRole` que já existe", mas no código ele só é usado em `src/modules/users/user.routes.ts`; os docs não afirmam que seja padrão em `orders`.
 6. **Armazenamento da secret** (texto claro ou cifrada) e **formato de `X-Signature`** não foram discutidos: viraram questões em aberto e riscos, em vez de decisão inventada.
-7. **Prazo.** "Fim de novembro" (`[09:45]`) e "três sprints" (`[09:46]`) não foram conciliados na reunião; documentado como risco/questão em aberto.
+7. **Prazo (primeira versão, errada).** A primeira versão tratava "fim de novembro" e "três sprints" como conflito não conciliado; a revisão independente mostrou que isso não tem base (ver abaixo).
 8. **Inconsistência na transcrição.** `[09:27]` Larissa diz "uma hora de reunião" com o relógio em 09:27; ignorada por não afetar nenhum requisito.
 9. **Efeito colateral de ambiente.** Rodar `npm install` para destravar o build do hook de qualidade alterou o `package-lock.json`; a alteração foi revertida para respeitar a regra de não mexer no código/configuração.
 
-**Limitação conhecida:** não houve revisão independente por outro agente/pessoa; recomenda-se uma passada de revisão humana (principalmente do Tracker e das marcações "proposta FDD") antes da submissão.
+### Revisão independente
+
+Depois do primeiro commit, um subagente somente leitura revisou o pacote e **reprovou**: 4 achados bloqueantes e 27 no total. A autoverificação por script não tinha pegado nenhum deles, porque conferia existência (timestamps e caminhos), não significado nem comportamento do código. Os principais:
+
+- **Critério de aceite falho:** só 1 endpoint do FDD tinha exemplo de request e de response.
+- **Rotação de secret inviável:** quem assina é o OMS, então "a secret antiga vale por 24 h" não funciona com uma assinatura só. O FDD agora propõe duas assinaturas durante o grace.
+- **Código de erro impossível:** os documentos esperavam `WEBHOOK_INVALID_URL` para URL `http` validada no Zod, mas `validate.middleware.ts` converte todo `ZodError` em `VALIDATION_ERROR`.
+- **FKs que quebrariam APIs existentes:** excluir pedido ou cliente passaria a falhar, contrariando a frase "nenhuma API muda". O modelo de dados foi redesenhado.
+- **Prazo:** o "fim do trimestre" da ameaça da Atlas (`[09:00]`) tinha sumido, e o "conflito" com os 3 sprints era inferência sem base.
+- **Conteúdo sem origem no PRD:** ERP/WMS, time de Suporte e piloto. Removidos ou marcados como proposta.
+- **Falhas de desenho:** ordem por pedido quebrada pelo retry, "5 tentativas" contado de formas diferentes, replay sem colunas para ser implementado, redirect contornando o https.
+- **Riscos do código existente não registrados:** `/auth/register` é público e aceita `ADMIN`; usuário não é vinculado a cliente.
+- **Tracker:** critérios de aceite, objetivos e riscos sem linha própria, e IDs diferentes dos usados no PRD.
+
+### Segundo ciclo de revisão
+
+O mesmo revisor confirmou os 4 bloqueantes como resolvidos e achou problemas introduzidos pelas próprias correções: a leitura "5 retentativas" aparecia no RFC como decisão fechada (a reunião diz "total 5 tentativas" em `[09:48]`), e uma linha nova do Tracker citava uma fala que não sustentava o conteúdo. Esses e os achados menores restantes foram corrigidos e conferidos por script e releitura, sem um terceiro ciclo de revisão.
+
+**Limitação conhecida:** não houve revisão humana; as marcações "proposta FDD" e as questões em aberto do [RFC](docs/RFC.md) precisam ser validadas pelos participantes da reunião.
 
 ## Como navegar a entrega
 

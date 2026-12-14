@@ -10,8 +10,8 @@ Endpoints de clientes podem ficar indisponíveis (inclusive por manutenção pla
 
 ## Decisão
 
-- **5 tentativas** com backoff de **1 min, 5 min, 30 min, 2 h e 12 h** (`[09:17] Larissa`). A soma dos intervalos é de ~14h36 ("quase 15 horas" — `[09:17] Diego`).
-- Esgotadas as tentativas, o evento é movido para a tabela **`webhook_dead_letter`** (DLQ), com payload, motivo da falha e timestamp (`[09:18] Diego`).
+- **5 tentativas** com backoff de **1 min, 5 min, 30 min, 2 h e 12 h** (`[09:17] Larissa`), lidas como **5 retentativas após o envio inicial** (até 6 envios). Essa leitura vem de Diego medir o total "entre primeira falha e última tentativa" e deve ser confirmada. A soma dos intervalos é de ~14h36 ("quase 15 horas" — `[09:17] Diego`).
+- Esgotadas as retentativas, o evento é movido para a tabela **`webhook_dead_letter`** (DLQ), com payload, motivo da falha e timestamp (`[09:18] Diego`).
 - **Replay manual** via `POST /admin/webhooks/dead-letter/:id/replay`: recoloca o evento na outbox como pendente. Exige role `ADMIN` (reuso de `requireRole`) e registra em log quem executou (`[09:36] Sofia`, `[09:36] Larissa`).
 - **Timeout** de 10 s por chamada HTTP; sem resposta é falha e entra no retry (`[09:42] Diego`).
 

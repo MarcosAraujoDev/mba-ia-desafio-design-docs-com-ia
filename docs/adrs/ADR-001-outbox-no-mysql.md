@@ -12,9 +12,9 @@ A aplicação hoje não possui fila, broker, eventos ou worker (nenhuma ocorrên
 
 ## Decisão
 
-Adotamos o **padrão Outbox sobre o próprio MySQL**: dentro da mesma transação de `changeStatus`, insere-se uma linha na tabela `webhook_outbox` (um evento por endpoint interessado). Um worker separado (ver [ADR-005](ADR-005-worker-em-processo-separado-com-polling.md)) lê a tabela e faz o envio HTTP. Se a inserção na outbox falhar, a transação inteira sofre rollback; se a transação sofrer rollback, o evento desaparece junto (`[09:06] Diego`, `[09:40] Bruno`).
+Adotamos o **padrão Outbox sobre o próprio MySQL**: dentro da mesma transação de `changeStatus`, insere-se uma linha na tabela `webhook_outbox` para o evento. Propõe-se uma linha por endpoint interessado, detalhe não discutido na reunião. Um worker separado (ver [ADR-005](ADR-005-worker-em-processo-separado-com-polling.md)) lê a tabela e faz o envio HTTP. Se a inserção na outbox falhar, a transação inteira sofre rollback; se a transação sofrer rollback, o evento desaparece junto (`[09:06] Diego`, `[09:40] Bruno`).
 
-A tabela terá índice no status (`pendente`, `processando`, `falhou`, `entregue`) e em `created_at`; o worker lê apenas os pendentes, em batch pequeno (`[09:08] Diego`). Ids são UUID, como no restante do schema (`[09:51] Larissa`).
+A tabela terá índice no status (`pendente`, `processando`, `falhou`, `entregue`) e em `created_at`; o worker lê apenas os eventos que aguardam envio, em batch pequeno (`[09:08] Diego`). Ids são UUID, como no restante do schema (`[09:51] Larissa`).
 
 ## Alternativas Consideradas
 

@@ -33,10 +33,16 @@ Convenções herdadas de `prisma/schema.prisma`: id `String @id @default(uuid())
 
 | Tabela | Campos principais |
 |---|---|
-| `webhook_endpoints` (proposta) | `id`, `customer_id` (FK `customers`), `url`, `secret`, `previous_secret`, `previous_secret_expires_at`, `events` (lista de `OrderStatus`), `active`, `created_at`, `updated_at` |
-| `webhook_outbox` | `id` (UUID = `event_id`), `endpoint_id`, `order_id`, `payload` (JSON snapshot), `status` (`pendente`/`processando`/`falhou`/`entregue`), `attempts`, `next_attempt_at`, `created_at`; índices em `status` e `created_at` (`[09:08]`) |
-| `webhook_dead_letter` | `id`, `outbox_event_id`, `endpoint_id`, `payload`, `failure_reason`, `failed_at` (`[09:18]`) |
+| `webhook_endpoints` (proposta) | `id`, `customer_id`, `url`, `secret`, `previous_secret`, `previous_secret_expires_at`, `events` (lista de `OrderStatus`), `active`, `created_at`, `updated_at` |
+| `webhook_outbox` | `id` (UUID = `event_id`), `endpoint_id`, `order_id`, `payload` (JSON snapshot), `status` (`pendente`/`processando`/`falhou`/`entregue`), `attempts`, `next_attempt_at`, `processing_started_at`, `created_at`; índices em `status` e `created_at` (`[09:08]`) |
+| `webhook_dead_letter` | `id`, `outbox_event_id`, `endpoint_id`, `order_id`, `payload`, `failure_reason`, `failed_at` (`[09:18]`), `replayed_at`, `replayed_by` |
 | `webhook_deliveries` (proposta) | `id`, `endpoint_id`, `event_id`, `success`, `status_code`, `response_body`, `duration_ms`, `payload`, `created_at` — atende "sucesso/falha, payload, response e tempo de resposta" (`[09:34] Marcos`) |
+
+**Relações e exclusão (proposta FDD).** O objetivo é não mudar o comportamento das APIs atuais:
+
+- `webhook_outbox`, `webhook_dead_letter` e `webhook_deliveries` **não têm FK** para `orders` nem para `webhook_endpoints`; guardam só o id. O payload é snapshot, e um pedido `CANCELLED`/`PENDING` continua podendo ser excluído (`OrderService.delete`).
+- `webhook_endpoints.customer_id` referencia `customers` com `onDelete: Cascade`, para que `DELETE /customers/:id` (exclusão física) não passe a falhar por causa de um webhook cadastrado.
+- `DELETE /webhooks/:id` remove o endpoint. Eventos ainda não entregues de um endpoint removido ou com `active=false` não são enviados: o worker os move para a DLQ com o motivo "endpoint removido ou inativo".
 
 Tarefas de schema ficam em nova migration Prisma; **não** são feitas neste desafio (entrega documental).
 
@@ -64,7 +70,10 @@ Regras:
 - `publishWebhookEvent(tx, order, fromStatus, toStatus)` recebe o **tx client** (tipo `TxClient = Prisma.TransactionClient`, `order.service.ts` L24) e é função "pura", sem injetar repository (`[09:41] Bruno`, `[09:41] Diego`).
 - Chamada após `tx.orderStatusHistory.create` (L159–167) e antes do recarregamento do pedido (L169).
 - Filtro por status na inserção; sem endpoint interessado, nada é gravado (`[09:34]`).
-- Payload montado e gravado na inserção (snapshot — `[09:52]`). Se `> 64 KB`, a operação falha com `WEBHOOK_PAYLOAD_TOO_LARGE` (proposta de código; limite em `[09:23]`–`[09:24]`). Como a falha ocorre na transação, ver Risco R3 sobre o efeito na mudança de status.
+- Uma linha por endpoint interessado, cada uma com seu `event_id` **(proposta FDD)**; a reunião define o `event_id` como "único por evento" (`[09:25] Diego`).
+- `PENDING` nunca gera evento: nenhuma transição leva a ele (`order.status.ts`) e a criação do pedido não passa por `changeStatus`. O schema de cadastro exige lista `events` não vazia e sem `PENDING` **(proposta FDD)**.
+- Payload montado e gravado na inserção (snapshot — `[09:52]`). Se passar de **64 KB**, não é enviado nem truncado (`[09:23]`–`[09:24]`). **Proposta FDD:** a transação falha com `WEBHOOK_PAYLOAD_TOO_LARGE`, o que faz `PATCH /orders/:id/status` responder 422 nesse caso; a alternativa (não bloquear o status) está no risco R3.
+- A linha nasce `pendente`, com `attempts = 0` e `next_attempt_at = now()`, elegível no próximo poll **(proposta FDD)**.
 - Falha no insert ⇒ rollback de toda a mudança de status (`[09:40] Bruno`).
 
 ### 5.2 Processamento pelo worker
@@ -75,47 +84,60 @@ sequenceDiagram
     participant DB as MySQL
     participant C as Endpoint do cliente
     loop a cada 2 segundos
-        W->>DB: seleciona pendentes vencidos, mais antigos, em batch
+        W->>DB: seleciona eventos vencidos, mais antigos, em batch
         W->>DB: marca como processando
         W->>C: POST url com headers e corpo assinado, timeout 10s
+        W->>DB: grava delivery
         alt resposta 2xx
-            W->>DB: status entregue, grava delivery
-        else falha ou timeout
-            W->>DB: incrementa attempts, agenda next_attempt_at
+            W->>DB: status entregue
+        else falha com retentativa disponível
+            W->>DB: status falhou, incrementa attempts, agenda next_attempt_at
+        else retentativas esgotadas
+            W->>DB: insere na dead letter e remove da outbox
         end
     end
 ```
 
 - Entry-point `src/worker.ts` **(a criar)**, ao lado de `src/server.ts`; script `npm run worker` (`[09:11] Larissa`). Instancia **PrismaClient próprio** com a mesma `DATABASE_URL` (`[09:29]`–`[09:30]`).
 - Intervalo de polling: 2 s (`[09:09]`–`[09:10]`). Batch pequeno (`[09:08] Diego`); tamanho exato **(proposta FDD: configurável por env)**.
-- Ordenação por `created_at`; ordering garantido só por `order_id` e só com um worker (`[09:12]`–`[09:13]`).
-- *Claim* de linhas: a reunião prevê o status `processando` mas não o mecanismo; **(proposta FDD)** `UPDATE ... SET status='processando'` condicional sobre pendentes e recuperação de linhas `processando` órfãs após timeout do worker. Com worker único não há concorrência; `FOR UPDATE SKIP LOCKED` fica como evolução (questão aberta de escala).
-- Considera-se sucesso resposta HTTP 2xx **(proposta FDD)**; timeout de 10 s conta como falha (`[09:42] Diego`).
+- **Máquina de estados da outbox (proposta FDD):** `pendente` → `processando` → `entregue`; em falha, `processando` → `falhou` (aguardando retentativa) → `processando`; esgotadas as retentativas, a linha sai para a DLQ. O worker seleciona `pendente` e `falhou` com `next_attempt_at <= agora`.
+- **Ordem:** os eventos saem por `created_at`. A ordem por `order_id` vale apenas com um worker (`[09:12]`–`[09:13]`) **e enquanto não houver retentativa**: se o evento `PAID` falha e é reagendado, o `PROCESSING` do mesmo pedido pode chegar antes. Reter os eventos posteriores do pedido é questão em aberto ([RFC](RFC.md)).
+- **Concorrência (proposta FDD):** dentro do batch, envios de pedidos diferentes em paralelo (limite configurável) e do mesmo pedido em série, para que um endpoint lento não atrase todos os demais (risco R8). O polling não espera o batch anterior terminar; pedidos com envio em andamento ficam fora da seleção seguinte.
+- *Claim* de linhas: a reunião prevê o status `processando` mas não o mecanismo; **(proposta FDD)** `UPDATE` condicional, gravando `processing_started_at`; no boot e periodicamente, linhas `processando` há mais tempo que o limite voltam a `pendente`. Com worker único não há concorrência; `FOR UPDATE SKIP LOCKED` fica como evolução.
+- Sucesso é resposta HTTP 2xx **(proposta FDD)**; timeout de 10 s conta como falha (`[09:42] Diego`). Redirects **não são seguidos** (`redirect: 'manual'`) e 3xx conta como falha **(proposta FDD)**, para que uma URL `https` não desvie o envio para `http`.
 - Shutdown gracioso espelhando `src/server.ts` (SIGINT/SIGTERM + `prisma.$disconnect`).
 
 ### 5.3 Retry
 
-Tentativa *n* falha ⇒ `status=pendente`, `next_attempt_at = agora + backoff[n]`, com `backoff = [1 min, 5 min, 30 min, 2 h, 12 h]` (`[09:17] Larissa`). Total: 5 tentativas; soma dos intervalos ≈ 14h36 ("quase 15 horas" — `[09:17] Diego`).
+A decisão é "5 tentativas, backoff 1m/5m/30m/2h/12h" (`[09:17] Larissa`). Este FDD a lê como **envio inicial + 5 retentativas (até 6 envios)** **(proposta FDD)**, porque são 5 intervalos e Diego mede "quase 15 horas entre primeira falha e última tentativa" (`[09:17] Diego`). Confirmar na revisão.
 
-> Interpretação a confirmar na revisão: se "5 tentativas" inclui o envio inicial e os intervalos são entre elas, ou se são 5 *retries* após o primeiro envio. A transcrição lista 5 intervalos; este FDD adota **1 envio inicial + 5 retries nos intervalos listados** como leitura literal dos 5 intervalos **(proposta FDD)**.
+`attempts` conta os envios feitos. Após a falha do envio *n* (1 a 5): `status=falhou`, `next_attempt_at = agora + backoff[n]`, com `backoff = [1 min, 5 min, 30 min, 2 h, 12 h]`. A falha do 6º envio (`attempts = 6`) manda o evento para a DLQ. A soma dos intervalos é 14h36.
 
 ### 5.4 DLQ e replay
 
-- Esgotado o retry: insere em `webhook_dead_letter` (payload, motivo, timestamp) e remove/encerra a linha da outbox na mesma transação (`[09:18] Diego`).
-- `POST /api/v1/admin/webhooks/dead-letter/:id/replay` (role `ADMIN`) recoloca o evento na outbox como `pendente` (`[09:18]`, `[09:36]`), registrando em log `userId` do executor (`[09:36] Sofia`).
+- Esgotadas as retentativas, o evento vai para `webhook_dead_letter` com payload, motivo e timestamp (`[09:18] Diego`); na mesma transação a linha é removida da outbox **(proposta FDD)**.
+- `POST /api/v1/admin/webhooks/dead-letter/:id/replay` (role `ADMIN`) recoloca o evento na outbox como `pendente` (`[09:18] Diego`, `[09:36] Sofia`).
+- **Proposta FDD:** o replay reinsere a linha com o **mesmo `event_id`** (o cliente continua deduplicando), `attempts = 0` e `next_attempt_at = agora`; grava `replayed_at`/`replayed_by` com `UPDATE ... WHERE replayed_at IS NULL` na mesma transação, o que barra replay duplicado ou concorrente (409). Se falhar de novo, gera nova entrada na DLQ.
+- O executor é registrado em log (`[09:36] Sofia`).
 
 ## 6. Contratos públicos
 
-Prefixo `/api/v1` (montado em `src/app.ts`). Todas as rotas exigem `authenticate`; erro no formato existente `{ "error": { "code", "message", "details?" } }` (`src/middlewares/error.middleware.ts`). Paths além de `POST/PATCH/DELETE/GET /webhooks`, `GET /webhooks/:id/deliveries` e o replay são **propostas FDD** (`[09:31]`–`[09:35]`).
+Prefixo `/api/v1` (montado em `src/app.ts`). Todas as rotas exigem `Authorization: Bearer <jwt>` (`authenticate`). Erros seguem o formato existente `{ "error": { "code", "message", "details?" } }` (`src/middlewares/error.middleware.ts`). Os paths de `POST/PATCH/DELETE/GET /webhooks`, `GET /webhooks/:id/deliveries` e do replay vêm da reunião (`[09:31]`–`[09:35]`); o de rotação é **proposta FDD**. Os ids e valores dos exemplos são ilustrativos.
+
+O CRUD aceita qualquer role autenticada (`[09:36]`–`[09:37]`). Em todos os endpoints, token ausente ou inválido responde `401`.
 
 ### 6.1 `POST /webhooks` — cadastrar endpoint
-Autorização: qualquer role autenticada (`[09:36]`–`[09:37]`). `customer_id` vem no body (a premissa "JWT" foi corrigida em `[09:32] Larissa`; body vs path segue em aberto).
+
+`customer_id` vai no body (a premissa "JWT" foi corrigida em `[09:32] Larissa`; body vs path segue em aberto).
 
 Request:
+```http
+POST /api/v1/webhooks
+```
 ```json
 {
   "customerId": "6f1b2c3e-0000-4000-8000-000000000001",
-  "url": "https://erp.cliente.com.br/hooks/oms",
+  "url": "https://hooks.cliente.example/oms",
   "events": ["SHIPPED", "DELIVERED"]
 }
 ```
@@ -124,25 +146,74 @@ Response `201`:
 {
   "id": "0a9d4e52-1111-4222-8333-444455556666",
   "customerId": "6f1b2c3e-0000-4000-8000-000000000001",
-  "url": "https://erp.cliente.com.br/hooks/oms",
+  "url": "https://hooks.cliente.example/oms",
   "events": ["SHIPPED", "DELIVERED"],
   "active": true,
   "secret": "whsec_exemplo_exibido_somente_na_criacao"
 }
 ```
-Status: `201`; `400 VALIDATION_ERROR`/`WEBHOOK_INVALID_URL` (http não aceito); `404` customer inexistente; `401`.
+A plataforma gera a secret e a devolve na criação (`[09:31] Marcos`); o prefixo `whsec_` é **proposta FDD**.
+
+Status: `201`; `400 VALIDATION_ERROR` (inclui URL `http`, recusada no schema Zod — `[09:23] Sofia`); `404 NOT_FOUND` (customer inexistente); `401`.
 
 ### 6.2 `GET /webhooks?customerId=...` — listar
-Response `200`: `{ "data": [ { "id": "...", "url": "...", "events": ["SHIPPED"], "active": true } ], "pagination": { ... } }` (usa `paginated()` de `src/shared/http/response.ts`). A `secret` **não** é retornada.
+
+Request (sem body):
+```http
+GET /api/v1/webhooks?customerId=6f1b2c3e-0000-4000-8000-000000000001&page=1&pageSize=20
+```
+Response `200` (formato de `paginated()` em `src/shared/http/response.ts`):
+```json
+{
+  "data": [
+    {
+      "id": "0a9d4e52-1111-4222-8333-444455556666",
+      "url": "https://hooks.cliente.example/oms",
+      "events": ["SHIPPED", "DELIVERED"],
+      "active": true
+    }
+  ],
+  "pagination": { "page": 1, "pageSize": 20, "total": 1, "totalPages": 1 }
+}
+```
+A `secret` não é retornada **(proposta FDD)**. Status: `200`, `400 VALIDATION_ERROR`, `401`.
 
 ### 6.3 `PATCH /webhooks/:id` — editar
-Request: `{ "url": "https://novo.cliente.com.br/hooks", "events": ["DELIVERED"], "active": true }`. Response `200` com o recurso. Status: `200`, `400`, `404 WEBHOOK_NOT_FOUND`.
+
+Request:
+```http
+PATCH /api/v1/webhooks/0a9d4e52-1111-4222-8333-444455556666
+```
+```json
+{ "url": "https://novo.cliente.example/oms", "events": ["DELIVERED"], "active": true }
+```
+Response `200`:
+```json
+{
+  "id": "0a9d4e52-1111-4222-8333-444455556666",
+  "customerId": "6f1b2c3e-0000-4000-8000-000000000001",
+  "url": "https://novo.cliente.example/oms",
+  "events": ["DELIVERED"],
+  "active": true
+}
+```
+Status: `200`, `400 VALIDATION_ERROR`, `401`, `404 WEBHOOK_NOT_FOUND`.
 
 ### 6.4 `DELETE /webhooks/:id` — remover
-Response `204`. Status: `204`, `404 WEBHOOK_NOT_FOUND`.
+
+Request (sem body):
+```http
+DELETE /api/v1/webhooks/0a9d4e52-1111-4222-8333-444455556666
+```
+Response `204` sem body. Status: `204`, `401`, `404 WEBHOOK_NOT_FOUND`.
 
 ### 6.5 `GET /webhooks/:id/deliveries` — histórico
-Últimos 100 (`[09:34] Marcos`). Response `200`:
+
+Últimos 100 (`[09:34] Marcos`). Request (sem body):
+```http
+GET /api/v1/webhooks/0a9d4e52-1111-4222-8333-444455556666/deliveries
+```
+Response `200`:
 ```json
 {
   "data": [
@@ -158,37 +229,66 @@ Response `204`. Status: `204`, `404 WEBHOOK_NOT_FOUND`.
   ]
 }
 ```
-Status: `200`, `404 WEBHOOK_NOT_FOUND`.
+Status: `200`, `401`, `404 WEBHOOK_NOT_FOUND`.
 
 ### 6.6 `POST /webhooks/:id/rotate-secret` — rotacionar secret (path proposta FDD)
-Response `200`: `{ "secret": "whsec_nova_exibida_uma_vez", "previousSecretValidUntil": "2026-12-15T12:00:00.000Z" }`. A secret anterior segue válida por 24 h (`[09:21] Sofia`).
+
+Request (sem body):
+```http
+POST /api/v1/webhooks/0a9d4e52-1111-4222-8333-444455556666/rotate-secret
+```
+Response `200`:
+```json
+{
+  "secret": "whsec_nova_exibida_uma_vez",
+  "previousSecretValidUntil": "2026-12-15T12:00:00.000Z"
+}
+```
+Status: `200`, `401`, `404 WEBHOOK_NOT_FOUND`.
+
+A secret anterior segue válida por 24 h em paralelo à nova (`[09:21] Sofia`). Como quem assina é o OMS, **(proposta FDD)** durante o grace cada entrega leva **duas assinaturas** em `X-Signature`, a da secret nova e a da anterior, e o cliente aceita se qualquer uma conferir. Uma segunda rotação dentro das 24 h descarta a secret mais antiga e mantém apenas a que acabou de ser substituída. Validar com Sofia.
 
 ### 6.7 `POST /admin/webhooks/dead-letter/:id/replay` — reprocessar DLQ
-Role `ADMIN` (`requireRole`). Response `202`: `{ "eventId": "...", "status": "pendente" }`. Status: `202`, `401`, `403`, `404 WEBHOOK_DEAD_LETTER_NOT_FOUND`.
+
+Role `ADMIN` (`requireRole`, `[09:36] Larissa`). Request (sem body):
+```http
+POST /api/v1/admin/webhooks/dead-letter/3c5e7a90-7777-4888-8999-000011112222/replay
+```
+Response `202` **(proposta FDD)**:
+```json
+{ "eventId": "b7c1e0aa-2222-4333-8444-555566667777", "status": "pendente" }
+```
+Status: `202`, `401`, `403`, `404 WEBHOOK_DEAD_LETTER_NOT_FOUND`, `409 WEBHOOK_REPLAY_NOT_ALLOWED`.
 
 ### 6.8 Requisição enviada ao cliente (contrato de saída)
+
 ```http
-POST /hooks/oms HTTP/1.1
+POST /oms HTTP/1.1
+Host: hooks.cliente.example
 Content-Type: application/json
 X-Event-Id: b7c1e0aa-2222-4333-8444-555566667777
 X-Webhook-Id: 0a9d4e52-1111-4222-8333-444455556666
 X-Timestamp: 2026-12-14T12:00:00Z
-X-Signature: <HMAC-SHA256 do corpo>
+X-Signature: sha256=<hex>
 ```
 ```json
 {
   "event_id": "b7c1e0aa-2222-4333-8444-555566667777",
   "event_type": "order.status_changed",
   "timestamp": "2026-12-14T12:00:00Z",
-  "order_id": "…",
+  "order_id": "9d2f4b6a-3333-4444-8555-666677778888",
   "order_number": "ORD-000001",
   "from_status": "PROCESSING",
   "to_status": "SHIPPED",
-  "customer_id": "…",
+  "customer_id": "6f1b2c3e-0000-4000-8000-000000000001",
   "total_cents": 15990
 }
 ```
-Sem lista de itens (o cliente consulta `GET /orders/:id` — `[09:43] Diego`). Headers: `[09:44]`–`[09:45]`. Formato exato do `X-Signature` (prefixo/encoding) **não definido** na reunião.
+Sem lista de itens (o cliente consulta `GET /orders/:id` — `[09:43] Diego`). Headers: `[09:44]`–`[09:45]`.
+
+- O formato do `X-Signature` **não foi definido** na reunião; `sha256=<hex>`, separado por vírgula durante o grace, é **proposta FDD**.
+- A assinatura cobre **o corpo** (`[09:22] Sofia`). O corpo deve ser serializado uma única vez por envio, e os bytes assinados são os bytes enviados.
+- `X-Timestamp` (momento do envio, `[09:44] Diego`) **não é assinado**, então sozinho não protege contra replay. Levar a Sofia.
 
 ## 7. Matriz de erros
 
@@ -197,37 +297,39 @@ Prefixo `WEBHOOK_` (`[09:28] Bruno`, `[09:29] Larissa`). Citados na reunião: `W
 | Código | HTTP | Quando | Origem |
 |---|---|---|---|
 | `WEBHOOK_NOT_FOUND` | 404 | Endpoint inexistente | Reunião |
-| `WEBHOOK_INVALID_URL` | 400 | URL inválida ou não-https | Reunião (uso para http: inferido) |
-| `WEBHOOK_SECRET_REQUIRED` | 400/422 | Secret ausente onde exigida | Reunião |
+| `WEBHOOK_INVALID_URL` | 400 | Reservado: sem cenário no desenho atual, porque a recusa de `http` acontece no schema Zod (ver nota) | Reunião |
+| `WEBHOOK_SECRET_REQUIRED` | 400 | Reservado: sem cenário hoje, pois a plataforma gera a secret | Reunião |
 | `WEBHOOK_PAYLOAD_TOO_LARGE` | 422 | Payload > 64 KB | Proposta (limite: `[09:23]`) |
 | `WEBHOOK_DEAD_LETTER_NOT_FOUND` | 404 | Replay de id inexistente | Proposta |
-| `WEBHOOK_REPLAY_NOT_ALLOWED` | 409 | Evento já reprocessado | Proposta |
+| `WEBHOOK_REPLAY_NOT_ALLOWED` | 409 | Entrada já reprocessada, ou endpoint removido/inativo | Proposta |
 | `WEBHOOK_DELIVERY_TIMEOUT` | — (interno) | Sem resposta em 10 s | Proposta (timeout: `[09:42]`) |
 | `WEBHOOK_DELIVERY_FAILED` | — (interno) | Resposta não-2xx ou erro de rede | Proposta |
-| `WEBHOOK_RETRIES_EXHAUSTED` | — (interno) | 5 tentativas esgotadas → DLQ | Proposta (`[09:17]`) |
+| `WEBHOOK_RETRIES_EXHAUSTED` | — (interno) | Retentativas esgotadas → DLQ | Proposta (`[09:17]`) |
 
 Códigos "internos" são gravados como motivo em deliveries/DLQ, não retornados por HTTP.
+
+> **Nota sobre URL `http`.** Sofia definiu que a recusa é "só uma validação no schema Zod" (`[09:23]`). No código atual, `src/middlewares/validate.middleware.ts` converte todo `ZodError` em `ValidationError`, então a resposta é `400 VALIDATION_ERROR` com `details` apontando `url`. Para devolver `WEBHOOK_INVALID_URL` seria preciso mover a checagem para o service; a escolha está em aberto no [RFC](RFC.md).
 
 ## 8. Estratégias de resiliência
 
 | Aspecto | Estratégia |
 |---|---|
 | Timeout | 10 s por chamada (`[09:42]`) |
-| Retry | 5 tentativas, backoff 1m/5m/30m/2h/12h (`[09:17]`) |
+| Retry | Envio inicial + 5 retentativas, backoff 1m/5m/30m/2h/12h (`[09:17]`, §5.3) |
 | Fallback | DLQ + replay manual (`[09:18]`); sem fallback para outro canal |
 | Atomicidade | Evento e mudança de status na mesma transação; rollback conjunto (`[09:40]`) |
 | Duplicidade | At-least-once + `X-Event-Id` (`[09:24]`–`[09:25]`) |
 | Crash do worker | Eventos persistem na outbox; worker é processo separado (`[09:11]`); recuperação de `processando` órfão (proposta) |
-| Retry de replay | Replay recoloca como `pendente`, reiniciando o ciclo |
+| Retry de replay | Replay zera `attempts` e reinicia o ciclo (proposta) |
 | Backpressure | Não há rate limit de saída nesta fase (`[09:38]`–`[09:39]`) |
 
 ## 9. Observabilidade
 
 A reunião só decidiu o uso do logger Pino existente (`[09:29] Bruno`); métricas e tracing abaixo são **propostas FDD**.
 
-- **Logs** (Pino, padrão `logger.info({...}, 'snake_case_event')`): `webhook_event_enqueued`, `webhook_delivery_succeeded`, `webhook_delivery_failed`, `webhook_moved_to_dlq`, `webhook_replay_requested` (com `userId`, `[09:36] Sofia`). Campos: `eventId`, `webhookId`, `orderId`, `attempt`, `statusCode`, `durationMs`. Adicionar `*.secret` ao `redact` em `src/shared/logger/index.ts` e **nunca** logar secret/assinatura.
-- **Métricas** (contadores/histogramas): eventos enfileirados, entregas por resultado, tentativas, tamanho da DLQ, idade do evento pendente mais antigo, latência de entrega (alvo < 10 s — `[09:02]`). O projeto não tem lib de métricas; exposição fica a definir (no mínimo, derivar de logs/consultas SQL).
-- **Tracing:** não existe tracing hoje (só `requestId` em `src/middlewares/request-logger.middleware.ts`). Propagar `eventId` como correlation id entre o log da API (via `requestId`), a outbox e o worker.
+- **Logs** (Pino, evento em snake_case como em `src/server.ts`): `webhook_event_enqueued`, `webhook_delivery_succeeded`, `webhook_delivery_failed`, `webhook_moved_to_dlq`, `webhook_replay_requested` (com `userId`, `[09:36] Sofia`). Campos: `eventId`, `webhookId`, `orderId`, `attempt`, `statusCode`, `durationMs`. Acrescentar `secret`, `*.secret`, `previousSecret` e `*.previousSecret` ao `redact` em `src/shared/logger/index.ts` e **nunca** logar secret nem assinatura.
+- **Métricas** (contadores/histogramas): eventos enfileirados, entregas por resultado, tentativas, tamanho da DLQ, idade do evento pendente mais antigo, latência de entrega (alvo < 10 s — `[09:02]`). O projeto não tem lib de métricas; a exposição fica a definir (no mínimo, derivar de logs/consultas SQL).
+- **Tracing:** não existe tracing hoje, só `requestId` por requisição (`src/middlewares/request-logger.middleware.ts`). `eventId` é o correlation id entre outbox, worker e cliente; a ligação com a requisição da API é feita por `orderId`, já que a assinatura de `publishWebhookEvent` não recebe `requestId`.
 
 ## 10. Integração com o sistema existente
 
@@ -235,35 +337,35 @@ A reunião só decidiu o uso do logger Pino existente (`[09:29] Bruno`); métric
 |---|---|
 | `src/modules/orders/order.service.ts` | `changeStatus` (L126–179) chama `publishWebhookEvent(tx, order, from, to)` dentro do `$transaction`, após `tx.orderStatusHistory.create` (L159–167); usa o `TxClient` já tipado (L24). Rollback por `InsufficientStockError`/qualquer falha descarta o evento. |
 | `src/modules/orders/order.status.ts` | Fonte dos valores válidos de `OrderStatus` usados no filtro `events` e nos campos `from_status`/`to_status`; **não modificado**. |
-| `src/shared/errors/app-error.ts` e `src/shared/errors/http-errors.ts` | Novas classes `Webhook*Error` estendem `AppError`/seguem o estilo de `NotFoundError`/`ValidationError`; reutiliza `NotFoundError` quando aplicável; export via `src/shared/errors/index.ts`. |
+| `src/shared/errors/app-error.ts` e `src/shared/errors/http-errors.ts` | Novas classes `Webhook*Error` estendem `AppError` e seguem o estilo de `NotFoundError`/`ValidationError`; export via `src/shared/errors/index.ts`. |
 | `src/middlewares/auth.middleware.ts` | `authenticate` em todas as rotas; `requireRole('ADMIN')` no replay (`[09:36]`). Hoje `requireRole` só é usado em `src/modules/users/user.routes.ts`. |
-| `src/middlewares/validate.middleware.ts` e `error.middleware.ts` | Schemas Zod de body/params/query; erro padronizado `{error:{code,message,details}}` já tratado. |
+| `src/middlewares/validate.middleware.ts` e `error.middleware.ts` | Schemas Zod de body/params/query; erro padronizado `{error:{code,message,details}}` já tratado, sem mudança nos middlewares. |
 | `src/app.ts` e `src/routes/index.ts` | Registro do módulo em `buildControllers`, no tipo `Controllers` e em `buildApiRouter`. |
 | `src/server.ts` e `src/worker.ts` **(a criar)** | `worker.ts` espelha o bootstrap/shutdown de `server.ts`, sem subir Express; `buildApp` não inicia o worker (facilita testes). |
-| `src/config/env.ts` | Novas variáveis (intervalo de polling, tamanho de batch, timeout, nº de tentativas) validadas no `envSchema`; atualizar `.env.example`. |
+| `src/config/env.ts` | Novas variáveis (intervalo de polling, tamanho de batch, concorrência, timeout) validadas no `envSchema`; atualizar `.env.example`. |
 | `src/shared/logger/index.ts` | Reuso do singleton `logger`; ampliar `redact` para secrets. |
-| `prisma/schema.prisma` | Novos models seguindo as convenções; relação com `Customer` e `Order`. |
-| `package.json` | Novo script `worker` (ex.: `tsx --env-file=.env src/worker.ts`) e `start:worker` para produção. |
-| `tests/setup.ts` e `tests/helpers/factories.ts` | Incluir as novas tabelas na limpeza (antes das tabelas pai) e factories de endpoint de webhook. |
+| `prisma/schema.prisma` | Novos models seguindo as convenções; única relação nova é `webhook_endpoints` → `Customer` (§4). |
+| `package.json` | Novo script `worker` (ex.: `tsx --env-file=.env src/worker.ts`); um `start:worker` para produção é **proposta FDD**. |
+| `tests/setup.ts` e `tests/helpers/factories.ts` | Incluir as novas tabelas na limpeza e factories de endpoint de webhook. |
 
 ## 11. Dependências e compatibilidade
 
 - Sem novas dependências obrigatórias: `fetch` nativo (engines `node >= 20`) e `node:crypto` para HMAC; `uuid` e `zod` já existem em `package.json`.
 - Sem nova infraestrutura (sem Redis — `[09:07]`). `docker-compose.yml` segue só com MySQL.
-- **Compatibilidade:** nenhuma API existente muda de contrato; `PATCH /orders/:id/status` mantém request/response. Efeito colateral: latência da transação ligeiramente maior e nova possibilidade de falha ao inserir na outbox.
+- **Compatibilidade:** request e response das APIs atuais não mudam, e as exclusões de pedido e cliente seguem funcionando (§4). Efeitos em `PATCH /orders/:id/status`: transação um pouco mais longa, possibilidade de falha no insert da outbox e, no caso extremo de payload > 64 KB, um 422 novo (§5.1, R3).
 - Ids UUID (`[09:51]`).
 
 ## 12. Critérios de aceite técnicos
 
-1. Mudança de status gera exatamente 1 linha na outbox por endpoint ativo que ouve o status; nenhuma se nenhum ouve.
+1. Mudança de status gera exatamente 1 linha na outbox por endpoint ativo que ouve o status; nenhuma se nenhum ouve (uma linha por endpoint é **proposta FDD**).
 2. Rollback de `changeStatus` (ex.: estoque insuficiente) não deixa linha na outbox.
 3. Falha no insert da outbox faz rollback do status.
 4. Entrega inclui `X-Event-Id`, `X-Signature` válido (HMAC-SHA256 com a secret do endpoint), `X-Timestamp`, `X-Webhook-Id`.
-5. `http://` é rejeitado no cadastro com `WEBHOOK_INVALID_URL`.
-6. Endpoint que responde 5xx/timeout gera retries conforme 1m/5m/30m/2h/12h; após a última, evento vai para `webhook_dead_letter`.
-7. Replay exige `ADMIN`, registra o executor e recoloca o evento como `pendente`.
-8. Após rotação, ambas as secrets são aceitas por 24 h; depois, só a nova.
-9. Evento chega ao cliente em < 10 s no caminho feliz.
+5. `http://` é rejeitado no cadastro com `400 VALIDATION_ERROR`.
+6. Endpoint que responde 5xx/timeout gera retentativas em 1m/5m/30m/2h/12h; falhando a última, o evento vai para `webhook_dead_letter`.
+7. Replay exige `ADMIN`, registra o executor, recoloca o evento como `pendente` com o mesmo `event_id`; o segundo replay da mesma entrada retorna 409 (mesmo `event_id` e 409 são **proposta FDD**).
+8. Por 24 h após a rotação, cada entrega é verificável tanto com a secret antiga quanto com a nova; depois, só com a nova.
+9. Evento chega ao cliente em < 10 s no caminho feliz (endpoint responsivo e sem fila de endpoints lentos à frente).
 10. Payload > 64 KB não é enviado nem truncado.
 11. Nenhum código de `src/modules/orders/order.status.ts` é alterado; suíte existente (`tests/orders.test.ts`) continua verde.
 
@@ -273,8 +375,12 @@ A reunião só decidiu o uso do logger Pino existente (`[09:29] Bruno`); métric
 |---|---|---|---|---|
 | R1 | Transação de `changeStatus` mais longa | Média | Médio | Payload enxuto, índices, medir antes do rollout |
 | R2 | Worker único trava e acumula eventos | Média | Alto | Alarme por idade do pendente mais antigo; restart; `processando` órfão recuperável |
-| R3 | Payload > 64 KB falhando dentro da transação e bloqueando uma mudança de status válida | Baixa | Alto | Payload sem itens (`[09:43]`) torna improvável; **decisão em aberto**: falhar a transação vs. registrar na DLQ sem bloquear — levar à revisão |
+| R3 | Payload > 64 KB falhando dentro da transação e bloqueando uma mudança de status válida | Baixa | Alto | Payload sem itens (`[09:43]`) torna improvável; **decisão em aberto**: falhar a transação vs. registrar na DLQ sem bloquear |
 | R4 | Vazamento de secret em log/banco | Baixa | Alto | Redact, nunca logar; armazenamento (claro vs cifrado) a decidir com Sofia; revisão de segurança ≥ 2 dias úteis (`[09:46]`) |
 | R5 | Cliente não deduplica e processa duas vezes | Alta | Baixo | Documentação no portal (`[09:26]`) |
 | R6 | Estoque: `changeStatus` faz read-then-write sem lock (existente) | Existente | Médio | Fora do escopo; não agravar com a outbox |
-| R7 | Prazo (novembro vs 3 sprints) | Média | Alto | Cortar escopo conforme PRD |
+| R7 | Prazo: ameaça da Atlas até o "fim do trimestre" (`[09:00]`), pedido para o fim de novembro (`[09:45]`) | Média | Alto | Estimativa de 3 sprints; Marcos confirma o prazo com a Atlas (`[09:47]`) |
+| R8 | Endpoint lento atrasa as entregas dos demais | Média | Médio | Concorrência por pedido dentro do worker (§5.2) e timeout de 10 s |
+| R9 | `POST /api/v1/auth/register` é público e aceita `role: ADMIN` (código existente), o que esvazia a restrição do replay (`[09:36] Sofia`) | Alta | Alto | Fora do escopo desta feature; levar à revisão de segurança antes do deploy |
+| R10 | `User` não tem vínculo com `Customer`: qualquer usuário autenticado gerencia webhooks de qualquer cliente (CRUD aberto, `[09:37] Sofia`) | Média | Alto | Aceito "por enquanto" na reunião; rever com Sofia |
+| R11 | SSRF: URL apontando para serviço interno, com a resposta visível no histórico de entregas | Baixa | Alto | Não discutido na reunião; levar a Sofia (sem requisito definido) |

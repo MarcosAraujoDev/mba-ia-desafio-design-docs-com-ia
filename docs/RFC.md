@@ -10,11 +10,11 @@
 
 ## 1. Resumo executivo (TL;DR)
 
-Propomos notificar clientes B2B sobre mudanças de status de pedido via **webhooks outbound**. A mudança de status grava, **na mesma transação MySQL**, um evento numa tabela *outbox*; um **worker em processo separado** faz polling a cada 2 s e entrega o evento por HTTPS, **assinado com HMAC-SHA256** (secret por endpoint), com **at-least-once**, **5 tentativas com backoff exponencial** e **DLQ** com replay administrativo. Não introduz nova infraestrutura e reaproveita os padrões do projeto. Meta: entrega em menos de 10 s no caminho feliz.
+Propomos notificar clientes B2B sobre mudanças de status de pedido via **webhooks outbound**. A mudança de status grava, **na mesma transação MySQL**, um evento numa tabela *outbox*; um **worker em processo separado** faz polling a cada 2 s e entrega o evento por HTTPS, **assinado com HMAC-SHA256** (secret por endpoint), com **at-least-once**, **5 tentativas com backoff exponencial** (lidas como 5 retentativas após o envio inicial, a confirmar) e **DLQ** com replay administrativo. Não introduz nova infraestrutura e reaproveita os padrões do projeto. Meta: entrega em menos de 10 s no caminho feliz.
 
 ## 2. Contexto e problema
 
-Três clientes (Atlas Comercial, MaxDistribuição e Nova Cargo) fazem polling em `GET /orders` para saber que um pedido mudou de status — lento e caro para ambos os lados; a Atlas sinaliza migrar para um concorrente se a entrega passar do prazo (`[09:00] Marcos`). A aplicação não tem nenhum mecanismo de eventos, filas, worker ou notificação externa.
+Três clientes (Atlas Comercial, MaxDistribuição e Nova Cargo) fazem polling em `GET /orders` para saber que um pedido mudou de status — lento e caro para ambos os lados; a Atlas sugeriu migrar para um concorrente se não houver entrega até o fim do trimestre (`[09:00] Marcos`). A aplicação não tem nenhum mecanismo de eventos, filas, worker ou notificação externa.
 
 A restrição central está em `changeStatus` (`src/modules/orders/order.service.ts`): ele atualiza o pedido, grava o histórico e movimenta estoque numa única transação. Qualquer notificação precisa ser **atômica** com essa transação sem **bloqueá-la** por I/O externo (`[09:04] Bruno`).
 
@@ -29,7 +29,7 @@ changeStatus (tx) ──► webhook_outbox (mesma tx) ──► Worker (polling 
 ```
 
 1. **Outbox no MySQL** ([ADR-001](adrs/ADR-001-outbox-no-mysql.md)): evento gravado na transação de `changeStatus`; rollback leva o evento junto.
-2. **Worker separado com polling de 2 s** ([ADR-005](adrs/ADR-005-worker-em-processo-separado-com-polling.md)): entry-point `src/worker.ts`, `npm run worker`.
+2. **Worker separado com polling de 2 s** ([ADR-005](adrs/ADR-005-worker-em-processo-separado-com-polling.md)): entry-point `src/worker.ts` (a criar), script `npm run worker`.
 3. **Retry e DLQ** ([ADR-002](adrs/ADR-002-retry-backoff-e-dlq.md)): 1 min, 5 min, 30 min, 2 h, 12 h; depois `webhook_dead_letter` + replay manual.
 4. **Segurança** ([ADR-003](adrs/ADR-003-autenticacao-hmac-sha256-secret-por-endpoint.md)): HMAC-SHA256, secret por endpoint, rotação com 24 h de grace, HTTPS obrigatório.
 5. **Semântica de entrega** ([ADR-004](adrs/ADR-004-entrega-at-least-once-com-x-event-id.md)): at-least-once; cliente deduplica por `X-Event-Id`.
@@ -52,12 +52,14 @@ Superfície de API: CRUD de endpoints de webhook, histórico de entregas, rotaç
 ## 5. Questões em aberto
 
 1. **Rate limiting de saída** — risco de rajadas (ex.: 50 pedidos/min) sobre um cliente; "observar e decidir depois" (`[09:38] Diego`, `[09:39] Larissa`).
-2. **Escala para múltiplos workers** — particionar por `order_id` ou usar lock pessimista; hoje só há ordering por `order_id` com um worker (`[09:13] Diego`).
-3. **Rotação de secret** — path do endpoint e como o envio se comporta com as duas secrets durante o grace (`[09:21] Sofia`; detalhes não fechados).
-4. **Armazenamento e formato da assinatura** — secret em texto ou cifrada e formato exato de `X-Signature` não foram discutidos.
+2. **Escala para múltiplos workers e ordem sob retry** — particionar por `order_id` ou usar lock pessimista (`[09:13] Diego`). Mesmo com um worker, um evento reagendado pode ser ultrapassado por outro do mesmo pedido; reter os posteriores não foi discutido.
+3. **Rotação de secret** — path do endpoint e como o envio se comporta com as duas secrets durante o grace (`[09:21] Sofia`; detalhes não fechados). O FDD propõe duas assinaturas no header.
+4. **Armazenamento e assinatura** — secret em texto ou cifrada, formato de `X-Signature` e o fato de `X-Timestamp` ficar fora da assinatura não foram discutidos.
 5. **Nome do arquivo do worker** — `webhook.worker.ts` ou `webhook.processor.ts` (`[09:28] Bruno`).
 6. **Origem do `customer_id` no cadastro** — body ou path; a premissa "vem do JWT" foi corrigida (`[09:32] Larissa`).
-7. **Prazo** — a Atlas quer entrega até o fim de novembro (`[09:45] Marcos`), enquanto a estimativa é de 3 sprints + 2 dias de revisão de segurança (`[09:46]`–`[09:47]`); não foi conciliado.
+7. **Confirmação do prazo** — estimativa de 3 sprints com a revisão de segurança incluída (`[09:46]`–`[09:47]`); Marcos ainda vai confirmar com a Atlas, que quer o fim de novembro (`[09:45]`).
+8. **Código de erro para URL `http`** — a recusa no schema Zod (`[09:23] Sofia`) sai como `VALIDATION_ERROR`; usar `WEBHOOK_INVALID_URL` (`[09:28] Bruno`) exige validar no service.
+9. **Contagem das tentativas** — "total 5 tentativas" (`[09:48] Larissa`) inclui ou não o envio inicial? O FDD propõe envio inicial + 5 retentativas, porque são 5 intervalos (`[09:17] Diego`).
 
 ## 6. Impacto e riscos
 
@@ -70,6 +72,8 @@ Superfície de API: CRUD de endpoints de webhook, histórico de entregas, rotaç
 | Vazamento de secret | Baixa | Alto | Secret por endpoint, rotação com grace, redação em logs, revisão de segurança |
 | Worker único é ponto de falha | Média | Médio | Processo separado reiniciável; eventos persistem na outbox |
 | Prazo | Média | Alto | Escopo restrito (ver Fora de escopo no PRD) |
+| Controle de acesso existente: cadastro público aceita `ADMIN` e usuário não é vinculado a cliente | Alta | Alto | Levar à revisão de segurança antes do deploy (FDD, R9 e R10) |
+| URL cadastrada apontando para serviço interno (SSRF) | Baixa | Alto | Não discutido; levar à revisão de segurança |
 
 ## 7. Decisões relacionadas
 
